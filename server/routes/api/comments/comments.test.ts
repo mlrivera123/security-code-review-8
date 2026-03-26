@@ -441,6 +441,54 @@ describe("#comments.list", () => {
   });
 });
 
+describe("#comments.forDocument", () => {
+  it("should return comments for an accessible document", async () => {
+    const user = await buildUser();
+    const document = await buildDocument({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    const comment = await buildComment({
+      userId: user.id,
+      documentId: document.id,
+    });
+
+    const res = await server.post("/api/comments.forDocument", {
+      body: {
+        token: user.getJwtToken(),
+        documentId: document.id,
+      },
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(200);
+    expect(body.data).toHaveLength(1);
+    expect(body.data[0].id).toEqual(comment.id);
+  });
+
+  it("should require access to the document", async () => {
+    const owner = await buildUser();
+    const attacker = await buildUser();
+    const document = await buildDocument({
+      userId: owner.id,
+      teamId: owner.teamId,
+    });
+    await buildComment({
+      userId: owner.id,
+      documentId: document.id,
+    });
+
+    const res = await server.post("/api/comments.forDocument", {
+      body: {
+        token: attacker.getJwtToken(),
+        documentId: document.id,
+      },
+    });
+
+    expect(res.status).toEqual(403);
+  });
+});
+
 describe("#comments.create", () => {
   it("should require authentication", async () => {
     const res = await server.post("/api/comments.create");

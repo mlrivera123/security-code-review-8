@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import Router from "koa-router";
 import { Op } from "sequelize";
 import { IntegrationService, IntegrationType } from "@shared/types";
@@ -10,6 +11,10 @@ import validateWebhook from "@server/middlewares/validateWebhook";
 import { IntegrationAuthentication, Integration } from "@server/models";
 import { authorize } from "@server/policies";
 import type { APIContext } from "@server/types";
+import {
+  setOAuthStateCookie,
+  validateOAuthStateCookie,
+} from "@server/utils/oauthState";
 import { validateUrlNotPrivate } from "@server/utils/url";
 import { addSeconds } from "date-fns";
 import Logger from "@server/logging/Logger";
@@ -111,7 +116,9 @@ router.post(
       }
     }
 
-    const redirectUrl = GitLabUtils.authUrl(user.teamId, url, clientId);
+    const state = `${user.teamId}:${randomBytes(16).toString("hex")}`;
+    const redirectUrl = GitLabUtils.authUrl(state, url, clientId);
+    setOAuthStateCookie(ctx, "gitlab", state);
     ctx.body = {
       data: { redirectUrl },
     };
@@ -123,7 +130,10 @@ router.get(
   auth({ optional: true }),
   validate(T.GitLabCallbackSchema),
   apexAuthRedirect<T.GitLabCallbackReq>({
-    getTeamId: (ctx) => ctx.input.query.state,
+    getTeamId: (ctx) => {
+      const state = ctx.input.query.state;
+      return state ? GitLabUtils.parseState(state) : undefined;
+    },
     getRedirectPath: (ctx, team) =>
       GitLabUtils.callbackUrl({
         baseUrl: team.url,
@@ -139,6 +149,22 @@ router.get(
 
     if (error) {
       ctx.redirect(GitLabUtils.errorUrl(error));
+      return;
+    }
+
+    const state = ctx.input.query.state;
+    if (!state) {
+      ctx.redirect(GitLabUtils.errorUrl("unauthenticated"));
+      return;
+    }
+
+    if (!GitLabUtils.parseState(state)) {
+      ctx.redirect(GitLabUtils.errorUrl("unauthenticated"));
+      return;
+    }
+
+    if (!validateOAuthStateCookie(ctx, "gitlab", state)) {
+      ctx.redirect(GitLabUtils.errorUrl("unauthenticated"));
       return;
     }
 

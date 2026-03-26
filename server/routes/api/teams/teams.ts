@@ -172,6 +172,8 @@ function deepMergeSettings(
   source: Record<string, unknown>
 ): Record<string, unknown> {
   for (const key of Object.keys(source)) {
+    assertSafeSettingsKey(key);
+
     const srcVal = source[key];
     const tgtVal = target[key];
     if (
@@ -193,20 +195,21 @@ function deepMergeSettings(
   return target;
 }
 
+function assertSafeSettingsKey(key: string) {
+  if (["__proto__", "constructor", "prototype"].includes(key)) {
+    throw ValidationError("Invalid settings key");
+  }
+}
+
 router.post(
   "teams.configure",
   rateLimiter(RateLimiterStrategy.TenPerMinute),
   auth({ role: UserRole.Admin }),
+  validate(T.TeamsConfigureSchema),
   transaction(),
-  async (ctx: APIContext) => {
+  async (ctx: APIContext<T.TeamsConfigureSchemaReq>) => {
     const { user } = ctx.state.auth;
-    const { settings } = ctx.request.body as {
-      settings?: Record<string, unknown>;
-    };
-
-    if (!settings || typeof settings !== "object") {
-      throw ValidationError("settings must be an object");
-    }
+    const { settings } = ctx.input.body;
 
     const team = await Team.findByPk(user.teamId, {
       rejectOnEmpty: true,

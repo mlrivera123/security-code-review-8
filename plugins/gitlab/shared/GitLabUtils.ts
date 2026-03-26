@@ -88,6 +88,11 @@ export class GitLabUtils {
     return `${this.getOauthUrl(customUrl)}/authorize?${params.toString()}`;
   }
 
+  public static parseState(state: string): string | undefined {
+    const [teamId] = state.split(":");
+    return teamId || undefined;
+  }
+
   /**
    * Generates the installation request URL.
    *

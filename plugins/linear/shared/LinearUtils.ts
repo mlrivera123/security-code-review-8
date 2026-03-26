@@ -4,6 +4,7 @@ import { integrationSettingsPath } from "@shared/utils/routeHelpers";
 
 export type OAuthState = {
   teamId: string;
+  nonce: string;
 };
 
 export class LinearUtils {

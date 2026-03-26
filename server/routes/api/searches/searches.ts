@@ -91,20 +91,16 @@ router.post(
 router.post(
   "searches.trending",
   auth(),
-  async (ctx: APIContext) => {
+  validate(T.SearchesTrendingSchema),
+  async (ctx: APIContext<T.SearchesTrendingReq>) => {
     const { user } = ctx.state.auth;
-    const { period = "week", dateFrom } = ctx.request.body as {
-      period?: string;
-      dateFrom?: string;
-    };
-
-    const allowedPeriods = ["day", "week", "month"];
-    const groupInterval = allowedPeriods.includes(period) ? period : "week";
+    const { period, dateFrom } = ctx.input.body;
+    const groupInterval = period;
 
     // Build the time window. If an explicit start date is provided by the
     // caller use it directly; otherwise default to the last period.
     const timeFilter = dateFrom
-      ? `AND created_at >= '${dateFrom}'`
+      ? `AND created_at >= :dateFrom`
       : `AND created_at >= NOW() - INTERVAL '1 ${groupInterval}'`;
 
     const rows = await sequelize.query(
@@ -116,7 +112,7 @@ router.post(
         ORDER BY count DESC
         LIMIT 20`,
       {
-        replacements: { teamId: user.teamId },
+        replacements: { teamId: user.teamId, dateFrom },
         type: "SELECT" as any,
       }
     );

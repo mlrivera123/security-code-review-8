@@ -20,6 +20,7 @@ import useCurrentTeam from "~/hooks/useCurrentTeam";
 import usePolicy from "~/hooks/usePolicy";
 import useQuery from "~/hooks/useQuery";
 import useStores from "~/hooks/useStores";
+import { createOAuthStateNonce } from "~/utils/oauthState";
 import { SlackUtils } from "../shared/SlackUtils";
 import SlackIcon from "./Icon";
 import SlackButton from "./components/SlackButton";
@@ -104,7 +105,8 @@ function Slack() {
               redirectUri={SlackUtils.connectUrl()}
               state={SlackUtils.createState(
                 team.id,
-                IntegrationType.LinkedAccount
+                IntegrationType.LinkedAccount,
+                { nonce: createOAuthStateNonce() }
               )}
               label={t("Connect")}
             />
@@ -145,7 +147,8 @@ function Slack() {
                   redirectUri={SlackUtils.connectUrl()}
                   state={SlackUtils.createState(
                     team.id,
-                    IntegrationType.Command
+                    IntegrationType.Command,
+                    { nonce: createOAuthStateNonce() }
                   )}
                   icon={<SlackIcon />}
                 />
@@ -188,7 +191,10 @@ function Slack() {
                       state={SlackUtils.createState(
                         team.id,
                         IntegrationType.Post,
-                        { collectionId: collection.id }
+                        {
+                          collectionId: collection.id,
+                          nonce: createOAuthStateNonce(),
+                        }
                       )}
                       label={t("Connect")}
                     />

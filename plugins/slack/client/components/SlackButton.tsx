@@ -1,6 +1,7 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import Button from "~/components/Button";
+import { setOAuthStateCookie } from "~/utils/oauthState";
 import { SlackUtils } from "../../shared/SlackUtils";
 
 type Props = {
@@ -15,6 +16,9 @@ function SlackButton({ state = "", scopes, redirectUri, label, icon }: Props) {
   const { t } = useTranslation();
 
   const handleClick = () => {
+    if (state) {
+      setOAuthStateCookie("slack", state);
+    }
     window.location.href = SlackUtils.authUrl(state, scopes, redirectUri);
   };
 

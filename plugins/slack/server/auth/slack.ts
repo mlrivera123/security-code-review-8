@@ -25,6 +25,7 @@ import {
   getUserFromOAuthState,
   StateStore,
 } from "@server/utils/passport";
+import { validateOAuthStateCookie } from "@server/utils/oauthState";
 import { parseEmail } from "@shared/utils/email";
 import env from "../env";
 import * as Slack from "../slack";
@@ -138,7 +139,13 @@ if (env.SLACK_CLIENT_ID && env.SLACK_CLIENT_SECRET) {
     auth({ optional: true }),
     validate(T.SlackPostSchema),
     apexAuthRedirect<T.SlackPostReq>({
-      getTeamId: (ctx) => SlackUtils.parseState(ctx.input.query.state)?.teamId,
+      getTeamId: (ctx) => {
+        try {
+          return SlackUtils.parseState(ctx.input.query.state)?.teamId;
+        } catch {
+          return undefined;
+        }
+      },
       getRedirectPath: (ctx, team) =>
         SlackUtils.connectUrl({
           baseUrl: team.url,
@@ -152,6 +159,11 @@ if (env.SLACK_CLIENT_ID && env.SLACK_CLIENT_SECRET) {
 
       if (error) {
         ctx.redirect(SlackUtils.errorUrl(error));
+        return;
+      }
+
+      if (!validateOAuthStateCookie(ctx, "slack", state)) {
+        ctx.redirect(SlackUtils.errorUrl("unauthenticated"));
         return;
       }
 

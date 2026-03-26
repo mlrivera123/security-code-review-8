@@ -41,6 +41,11 @@ export class GitHubUtils {
     return `${baseUrl}?${queryString.stringify(params)}`;
   }
 
+  static parseState(state: string): string | undefined {
+    const [teamId] = state.split(":");
+    return teamId || undefined;
+  }
+
   static installRequestUrl(): string {
     return `${this.url}?install_request=true`;
   }

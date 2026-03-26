@@ -5,6 +5,7 @@ import { settingsPath } from "@shared/utils/routeHelpers";
 
 export type OAuthState = {
   teamId: string;
+  nonce: string;
 };
 
 export class NotionUtils {

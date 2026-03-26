@@ -31,3 +31,12 @@ export const SearchesListSchema = BaseSchema.extend({
 });
 
 export type SearchesListReq = z.infer<typeof SearchesListSchema>;
+
+export const SearchesTrendingSchema = BaseSchema.extend({
+  body: z.object({
+    period: z.enum(["day", "week", "month"]).prefault("week"),
+    dateFrom: z.coerce.date().optional(),
+  }),
+});
+
+export type SearchesTrendingReq = z.infer<typeof SearchesTrendingSchema>;

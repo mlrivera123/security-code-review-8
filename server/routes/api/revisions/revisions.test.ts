@@ -230,6 +230,73 @@ describe("#revisions.list", () => {
   });
 });
 
+describe("#revisions.diff", () => {
+  it("should return a diff for two revisions on the same document", async () => {
+    const user = await buildUser();
+    const document = await buildDocument({
+      userId: user.id,
+      teamId: user.teamId,
+      text: "First revision",
+    });
+    const fromRevision = await Revision.createFromDocument(
+      createContext({ user }),
+      document
+    );
+
+    document.text = "Second revision";
+    await document.save();
+
+    const toRevision = await Revision.createFromDocument(
+      createContext({ user }),
+      document
+    );
+
+    const res = await server.post("/api/revisions.diff", {
+      body: {
+        token: user.getJwtToken(),
+        fromId: fromRevision.id,
+        toId: toRevision.id,
+      },
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(200);
+    expect(body.data.from.id).toEqual(fromRevision.id);
+    expect(body.data.to.id).toEqual(toRevision.id);
+  });
+
+  it("should reject a target revision from another document", async () => {
+    const user = await buildUser();
+    const document = await buildDocument({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    const otherDocument = await buildDocument({
+      userId: user.id,
+      teamId: user.teamId,
+      text: "Other document",
+    });
+    const fromRevision = await Revision.createFromDocument(
+      createContext({ user }),
+      document
+    );
+    const toRevision = await Revision.createFromDocument(
+      createContext({ user }),
+      otherDocument
+    );
+
+    const res = await server.post("/api/revisions.diff", {
+      body: {
+        token: user.getJwtToken(),
+        fromId: fromRevision.id,
+        toId: toRevision.id,
+      },
+    });
+
+    expect(res.status).toEqual(404);
+  });
+});
+
 describe("#revisions.export", () => {
   it("should return revision as markdown by default", async () => {
     const user = await buildUser();

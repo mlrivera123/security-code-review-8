@@ -177,3 +177,38 @@ describe("#searches.delete", () => {
     expect(searchQueries).toHaveLength(0);
   });
 });
+
+describe("#searches.trending", () => {
+  it("should return trending searches for a valid date range", async () => {
+    const user = await buildUser();
+    await buildSearchQuery({
+      userId: user.id,
+      teamId: user.teamId,
+      query: "security",
+    });
+
+    const res = await server.post("/api/searches.trending", {
+      body: {
+        token: user.getJwtToken(),
+        dateFrom: new Date(Date.now() - 60_000).toISOString(),
+      },
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(200);
+    expect(Array.isArray(body.data)).toBe(true);
+  });
+
+  it("should reject an invalid dateFrom value", async () => {
+    const user = await buildUser();
+
+    const res = await server.post("/api/searches.trending", {
+      body: {
+        token: user.getJwtToken(),
+        dateFrom: "2024-01-01' OR 1=1 --",
+      },
+    });
+
+    expect(res.status).toEqual(400);
+  });
+});

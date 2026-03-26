@@ -5,6 +5,27 @@ import { parseEmail } from "@shared/utils/email";
 const server = getTestServer();
 
 describe("#slack.post", () => {
+  it("should reject callback requests without a matching OAuth state cookie", async () => {
+    const user = await buildUser();
+    const state = JSON.stringify({
+      teamId: user.teamId,
+      type: "post",
+      nonce: "nonce",
+      collectionId: "00000000-0000-4000-8000-000000000000",
+    });
+    const res = await server.get(
+      `/auth/slack.post?state=${encodeURIComponent(
+        state
+      )}&code=123&token=${user.getJwtToken()}`,
+      {
+        redirect: "manual",
+      }
+    );
+
+    expect(res.status).toEqual(302);
+    expect(res.headers.get("location")).toContain("error=unauthenticated");
+  });
+
   it("should fail with status 400 bad request if query param state is not valid", async () => {
     const user = await buildUser();
     const res = await server.get(

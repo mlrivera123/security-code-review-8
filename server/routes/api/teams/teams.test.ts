@@ -299,3 +299,22 @@ describe("#team.update", () => {
     expect(body3.data.team.defaultCollectionId).toEqual(null);
   });
 });
+
+describe("#teams.configure", () => {
+  it("should reject unsafe prototype keys", async () => {
+    const admin = await buildAdmin();
+    const settings = JSON.parse('{"__proto__":{"polluted":"yes"}}');
+
+    const res = await server.post("/api/teams.configure", {
+      body: {
+        token: admin.getJwtToken(),
+        settings,
+      },
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(400);
+    expect(body.message).toEqual("Invalid settings key");
+    expect(({} as Record<string, string>).polluted).toBeUndefined();
+  });
+});

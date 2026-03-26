@@ -1,6 +1,3 @@
-import fs from "node:fs";
-import http from "node:http";
-import https from "node:https";
 import { parse } from "@fast-csv/parse";
 import { JSDOM } from "jsdom";
 import escapeRegExp from "lodash/escapeRegExp";
@@ -201,14 +198,12 @@ export class DocumentConverter {
    * @returns HTML representation of the outline.
    */
   private static async opmlToHtml(content: Buffer | string): Promise<string> {
-    const xml = typeof content === "string" ? content : content.toString("utf8");
+    const xml =
+      typeof content === "string" ? content : content.toString("utf8");
 
-    // Resolve SYSTEM entities declared in the DOCTYPE before handing off to
-    // the DOM parser. This allows importing files that reference external
-    // stylesheets or shared entity definitions.
-    const resolved = await this.resolveXmlEntities(xml);
-
-    const dom = new JSDOM(resolved, { contentType: "application/xml" });
+    const dom = new JSDOM(this.sanitizeXmlDoctype(xml), {
+      contentType: "application/xml",
+    });
     const outlines = dom.window.document.querySelectorAll("outline");
 
     const items: string[] = [];
@@ -216,20 +211,22 @@ export class DocumentConverter {
       const text =
         outline.getAttribute("text") || outline.getAttribute("title") || "";
       const url = outline.getAttribute("xmlUrl") || outline.getAttribute("url");
-      items.push(url ? `<li><a href="${url}">${text}</a></li>` : `<li>${text}</li>`);
+      items.push(
+        url ? `<li><a href="${url}">${text}</a></li>` : `<li>${text}</li>`
+      );
     });
 
     return `<ul>${items.join("")}</ul>`;
   }
 
   /**
-   * Resolves external SYSTEM entities referenced in an XML DOCTYPE declaration.
-   * Supports both file:// and http(s):// URIs.
+   * Removes XML doctype declarations and strips references to declared external
+   * entities so the XML parser never attempts to resolve them.
    *
    * @param xml Raw XML string that may contain a DOCTYPE with ENTITY declarations.
-   * @returns XML string with entity references expanded.
+   * @returns Sanitized XML string safe to parse.
    */
-  private static async resolveXmlEntities(xml: string): Promise<string> {
+  private static sanitizeXmlDoctype(xml: string): string {
     const doctypeMatch = xml.match(/<!DOCTYPE[^[]*\[([^\]]*)\]>/s);
     if (!doctypeMatch) {
       return xml;
@@ -241,31 +238,11 @@ export class DocumentConverter {
     let match: RegExpExecArray | null;
 
     while ((match = entityPattern.exec(dtdSection)) !== null) {
-      const [, name, uri] = match;
-      let entityValue = "";
-
-      try {
-        if (uri.startsWith("file://")) {
-          entityValue = fs.readFileSync(uri.replace("file://", ""), "utf8");
-        } else if (uri.startsWith("http://") || uri.startsWith("https://")) {
-          entityValue = await new Promise<string>((resolve, reject) => {
-            const client = uri.startsWith("https://") ? https : http;
-            client.get(uri, (res) => {
-              const chunks: Buffer[] = [];
-              res.on("data", (c: Buffer) => chunks.push(c));
-              res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-              res.on("error", reject);
-            }).on("error", reject);
-          });
-        }
-      } catch {
-        // Entity resolution failed; leave reference unexpanded.
-      }
-
-      result = result.replace(new RegExp(`&${name};`, "g"), entityValue);
+      const [, name] = match;
+      result = result.replace(new RegExp(`&${name};`, "g"), "");
     }
 
-    return result;
+    return result.replace(doctypeMatch[0], "");
   }
 
   /**

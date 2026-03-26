@@ -6,6 +6,7 @@ import { transaction } from "@server/middlewares/transaction";
 import validate from "@server/middlewares/validate";
 import { Integration, IntegrationAuthentication } from "@server/models";
 import type { APIContext } from "@server/types";
+import { validateOAuthStateCookie } from "@server/utils/oauthState";
 import { NotionClient } from "../notion";
 import * as T from "./schema";
 import { NotionUtils } from "plugins/notion/shared/NotionUtils";
@@ -17,7 +18,13 @@ router.get(
   auth({ optional: true }),
   validate(T.NotionCallbackSchema),
   apexAuthRedirect<T.NotionCallbackReq>({
-    getTeamId: (ctx) => NotionUtils.parseState(ctx.input.query.state)?.teamId,
+    getTeamId: (ctx) => {
+      try {
+        return NotionUtils.parseState(ctx.input.query.state)?.teamId;
+      } catch {
+        return undefined;
+      }
+    },
     getRedirectPath: (ctx, team) =>
       NotionUtils.callbackUrl({
         baseUrl: team.url,
@@ -34,6 +41,11 @@ router.get(
     // Check error after any sub-domain redirection. Otherwise, the user will be redirected to the root domain.
     if (error) {
       ctx.redirect(NotionUtils.errorUrl(error));
+      return;
+    }
+
+    if (!validateOAuthStateCookie(ctx, "notion", ctx.input.query.state)) {
+      ctx.redirect(NotionUtils.errorUrl("unauthenticated"));
       return;
     }
 

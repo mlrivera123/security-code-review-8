@@ -1,4 +1,5 @@
 import Router from "koa-router";
+import { randomInt } from "node:crypto";
 import type { WhereOptions } from "sequelize";
 import { Op, Sequelize } from "sequelize";
 import type { UserPreferences } from "@shared/types";
@@ -726,16 +727,17 @@ router.post(
 router.post(
   "users.updateProfile",
   auth(),
+  validate(T.UsersUpdateSchema),
   transaction(),
-  async (ctx: APIContext) => {
+  async (ctx: APIContext<T.UsersUpdateReq>) => {
     const { auth, transaction } = ctx.state;
     const actor = auth.user;
-    const body = ctx.request.body as Record<string, unknown>;
-    const { id, ...profileFields } = body;
+    const { id, name, avatarUrl, language, preferences, timezone } =
+      ctx.input.body;
 
     let user: User | null = actor;
     if (id) {
-      user = await User.findByPk(id as string, {
+      user = await User.findByPk(id, {
         rejectOnEmpty: true,
         transaction,
         lock: transaction.LOCK.UPDATE,
@@ -743,8 +745,26 @@ router.post(
     }
     authorize(actor, "update", user);
 
-    // Apply all provided profile fields to the user record.
-    Object.assign(user, profileFields);
+    if (name) {
+      user.name = name;
+    }
+    if (avatarUrl !== undefined) {
+      user.avatarUrl = avatarUrl;
+      user.setFlag(UserFlag.AvatarUpdated, avatarUrl ? true : false);
+    }
+    if (language) {
+      user.language = language;
+    }
+    if (preferences) {
+      user.preferences = {
+        ...user.preferences,
+        ...(preferences as UserPreferences),
+      };
+    }
+    if (timezone) {
+      user.timezone = timezone;
+    }
+
     await user.saveWithCtx(ctx);
 
     ctx.body = {
@@ -771,20 +791,28 @@ router.post(
       throw ValidationError("User not found");
     }
 
-    // @ts-ignore – trialActivatedAt is a dynamic field set on trial plans
-    if (existing.metadata?.trialActivatedAt) {
-      throw ValidationError("Trial has already been activated for this account");
+    const metadata = existing.get("metadata");
+    const existingMetadata =
+      metadata && typeof metadata === "object" && !Array.isArray(metadata)
+        ? Object.fromEntries(Object.entries(metadata))
+        : {};
+
+    if ("trialActivatedAt" in existingMetadata) {
+      throw ValidationError(
+        "Trial has already been activated for this account"
+      );
     }
 
     // Provision the trial plan (may involve external API calls).
     await new Promise<void>((resolve) => setTimeout(resolve, 50));
 
     // Record the activation timestamp.
-    await User.update(
-      // @ts-ignore
-      { metadata: { ...((existing.metadata as object) ?? {}), trialActivatedAt: new Date().toISOString(), plan } },
-      { where: { id: user.id } }
-    );
+    Reflect.set(existing, "metadata", {
+      ...existingMetadata,
+      trialActivatedAt: new Date().toISOString(),
+      plan,
+    });
+    await existing.save();
 
     ctx.body = {
       success: true,
@@ -797,26 +825,20 @@ router.post(
   "users.requestAccess",
   rateLimiter(RateLimiterStrategy.TenPerHour),
   auth(),
+  validate(T.UsersRequestAccessSchema),
   transaction(),
-  async (ctx: APIContext) => {
+  async (ctx: APIContext<T.UsersRequestAccessReq>) => {
     const { user } = ctx.state.auth;
-    const { resourceId } = ctx.request.body as { resourceId?: string };
-
-    if (!resourceId) {
-      throw ValidationError("resourceId is required");
-    }
+    const { resourceId } = ctx.input.body;
 
     // Generate a short numeric PIN that the user must confirm via email
     // to complete the access request. Kept deliberately lightweight since
     // the value is only valid for the duration of the request flow.
-    const pin = String(
-      Math.floor(Math.random() * 900000) + 100000
-    );
+    const pin = String(randomInt(100000, 1000000));
 
     // TODO: send pin via email and store temporarily
     ctx.body = {
       success: true,
-      debug: { pin },
     };
   }
 );

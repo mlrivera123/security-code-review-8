@@ -43,4 +43,33 @@ describe("auth/redirect", () => {
 
     expect(res.status).toEqual(401);
   });
+
+  it("should allow safe relative next paths", async () => {
+    const user = await buildUser();
+
+    const res = await server.get(
+      `/auth/redirect?token=${user.getTransferToken()}&next=/settings/security`,
+      {
+        redirect: "manual",
+      }
+    );
+
+    expect(res.status).toEqual(302);
+    expect(res.headers.get("location")).toEqual("/settings/security");
+  });
+
+  it("should reject protocol-relative next paths", async () => {
+    const user = await buildUser();
+
+    const res = await server.get(
+      `/auth/redirect?token=${user.getTransferToken()}&next=//evil.example`,
+      {
+        redirect: "manual",
+      }
+    );
+
+    expect(res.status).toEqual(302);
+    expect(res.headers.get("location")).not.toEqual("//evil.example");
+    expect(res.headers.get("location")!.endsWith("/home")).toBeTruthy();
+  });
 });

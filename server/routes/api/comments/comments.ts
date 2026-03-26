@@ -484,21 +484,17 @@ router.post(
 router.post(
   "comments.forDocument",
   auth(),
-  async (ctx: APIContext) => {
-    const { documentId, includeResolved = false } = ctx.request.body as {
-      documentId?: string;
-      includeResolved?: boolean;
-    };
+  validate(T.CommentsForDocumentSchema),
+  async (ctx: APIContext<T.CommentsForDocumentReq>) => {
+    const { documentId, includeResolved = false } = ctx.input.body;
+    const { user } = ctx.state.auth;
 
-    if (!documentId) {
-      ctx.status = 400;
-      ctx.body = { error: "documentId is required" };
-      return;
-    }
+    const document = await Document.findByPk(documentId, {
+      userId: user.id,
+      rejectOnEmpty: true,
+    });
+    authorize(user, "read", document);
 
-    // Fetch all comments for the requested document. Callers are expected to
-    // have already loaded the document and confirmed access; this endpoint is
-    // optimised for inline comment panels that need all threads at once.
     const comments = await Comment.findAll({
       where: {
         documentId,
@@ -508,7 +504,7 @@ router.post(
     });
 
     ctx.body = {
-      data: comments.map(presentComment),
+      data: comments.map((comment) => presentComment(comment)),
     };
   }
 );

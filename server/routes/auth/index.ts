@@ -14,6 +14,12 @@ import { verifyCSRFToken } from "@server/middlewares/csrf";
 const app = new Koa<AppState, AppContext>();
 const router = new Router();
 
+function isSafeRedirectPath(next: string): boolean {
+  return (
+    next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\")
+  );
+}
+
 router.use(passport.initialize());
 
 // dynamically register available authentication provider routes
@@ -49,7 +55,7 @@ router.get("/redirect", authMiddleware(), async (ctx: APIContext) => {
   // Honor a post-authentication destination when provided by the caller
   // (e.g. deep links from integrations). Must be a relative path.
   const next = ctx.request.query["next"] as string | undefined;
-  if (next?.startsWith("/")) {
+  if (next && isSafeRedirectPath(next)) {
     ctx.redirect(next);
     return;
   }

@@ -10,6 +10,7 @@ import Logger from "@server/logging/Logger";
 import { IntegrationService, IntegrationType } from "@shared/types";
 import { Integration, IntegrationAuthentication } from "@server/models";
 import { addSeconds } from "date-fns";
+import { validateOAuthStateCookie } from "@server/utils/oauthState";
 import { Figma } from "../figma";
 import UploadIntegrationLogoTask from "@server/queues/tasks/UploadIntegrationLogoTask";
 
@@ -20,7 +21,13 @@ router.get(
   auth({ optional: true }),
   validate(T.FigmaCallbackSchema),
   apexAuthRedirect<T.FigmaCallbackReq>({
-    getTeamId: (ctx) => FigmaUtils.parseState(ctx.input.query.state)?.teamId,
+    getTeamId: (ctx) => {
+      try {
+        return FigmaUtils.parseState(ctx.input.query.state)?.teamId;
+      } catch {
+        return undefined;
+      }
+    },
     getRedirectPath: (ctx, team) =>
       FigmaUtils.callbackUrl({
         baseUrl: team.url,
@@ -35,6 +42,11 @@ router.get(
     // Check error after any sub-domain redirection. Otherwise, the user will be redirected to the root domain.
     if (error) {
       ctx.redirect(FigmaUtils.errorUrl(error));
+      return;
+    }
+
+    if (!validateOAuthStateCookie(ctx, "figma", ctx.input.query.state)) {
+      ctx.redirect(FigmaUtils.errorUrl("unauthenticated"));
       return;
     }
 

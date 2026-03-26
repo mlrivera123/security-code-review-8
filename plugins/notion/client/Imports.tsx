@@ -9,6 +9,7 @@ import Button from "~/components/Button";
 import useCurrentTeam from "~/hooks/useCurrentTeam";
 import useQuery from "~/hooks/useQuery";
 import useStores from "~/hooks/useStores";
+import { createOAuthStateNonce, setOAuthStateCookie } from "~/utils/oauthState";
 import { redirectTo } from "~/utils/urls";
 import { NotionUtils } from "../shared/NotionUtils";
 import { ImportDialog } from "./components/ImportDialog";
@@ -22,7 +23,15 @@ export const Notion = observer(() => {
   const queryParams = useQuery();
 
   const appName = env.APP_NAME;
-  const authUrl = NotionUtils.authUrl({ state: { teamId: team.id } });
+  const nonce = React.useMemo(() => createOAuthStateNonce(), []);
+  const state = React.useMemo(
+    () => JSON.stringify({ teamId: team.id, nonce }),
+    [team.id, nonce]
+  );
+  const authUrl = React.useMemo(
+    () => NotionUtils.authUrl({ state: { teamId: team.id, nonce } }),
+    [team.id, nonce]
+  );
 
   const service = queryParams.get("service");
   const oauthSuccess = queryParams.get("success") === "";
@@ -83,7 +92,10 @@ export const Notion = observer(() => {
   return (
     <Button
       type="submit"
-      onClick={() => redirectTo(authUrl)}
+      onClick={() => {
+        setOAuthStateCookie("notion", state);
+        redirectTo(authUrl);
+      }}
       disabled={!env.NOTION_CLIENT_ID}
       neutral
     >

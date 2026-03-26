@@ -158,3 +158,11 @@ export const IntegrationsDeleteSchema = BaseSchema.extend({
 });
 
 export type IntegrationsDeleteReq = z.infer<typeof IntegrationsDeleteSchema>;
+
+export const IntegrationsPingSchema = BaseSchema.extend({
+  body: z.object({
+    url: z.url(),
+  }),
+});
+
+export type IntegrationsPingReq = z.infer<typeof IntegrationsPingSchema>;

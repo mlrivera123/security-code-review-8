@@ -9,7 +9,9 @@ import Integration from "@server/models/Integration";
 import { authorize } from "@server/policies";
 import { presentIntegration, presentPolicies } from "@server/presenters";
 import type { APIContext } from "@server/types";
+import fetch from "@server/utils/fetch";
 import pagination from "../middlewares/pagination";
+import { validateUrlNotPrivate } from "@server/utils/url";
 import * as T from "./schema";
 
 const router = new Router();
@@ -173,41 +175,20 @@ router.post(
 router.post(
   "integrations.ping",
   auth(),
-  async (ctx: APIContext) => {
-    const { url } = ctx.request.body as { url?: string };
+  validate(T.IntegrationsPingSchema),
+  async (ctx: APIContext<T.IntegrationsPingReq>) => {
+    const { url } = ctx.input.body;
 
-    if (!url) {
-      ctx.body = { ok: false, error: "url is required" };
-      return;
-    }
-
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      ctx.body = { ok: false, error: "Invalid URL" };
-      return;
-    }
-
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      ctx.body = { ok: false, error: "Only http and https are supported" };
-      return;
-    }
-
-    // Block obvious loopback addresses to prevent misuse.
-    const blockedHosts = ["localhost", "127.0.0.1", "::1", "0.0.0.0"];
-    if (blockedHosts.includes(parsed.hostname)) {
-      ctx.body = { ok: false, error: "Host not allowed" };
-      return;
-    }
+    await validateUrlNotPrivate(url);
 
     try {
       const response = await fetch(url, {
         method: "HEAD",
-        signal: AbortSignal.timeout(4000),
+        redirect: "error",
+        timeout: 4000,
       });
       ctx.body = { ok: true, status: response.status };
-    } catch (err) {
+    } catch (_err) {
       ctx.body = { ok: false, error: "Unreachable" };
     }
   }

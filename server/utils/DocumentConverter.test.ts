@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import http from "node:http";
 import { DocumentConverter } from "./DocumentConverter";
 
 describe("DocumentConverter", () => {
@@ -120,6 +122,30 @@ Jane,24,`;
 
         expect(result.icon).toEqual("🚀");
         expect(result.text).not.toMatch(/^🚀/);
+      });
+
+      it("should not resolve external OPML entities", async () => {
+        const readFileSpy = jest.spyOn(fs, "readFileSync");
+        const httpGetSpy = jest.spyOn(http, "get");
+        const opml = `<?xml version="1.0"?>
+<!DOCTYPE opml [
+  <!ENTITY xxe SYSTEM "file:///etc/passwd">
+]>
+<opml version="2.0">
+  <body>
+    <outline text="Safe item" />
+  </body>
+</opml>`;
+
+        const result = await DocumentConverter.convert(
+          opml,
+          "test.opml",
+          "text/plain"
+        );
+
+        expect(readFileSpy).not.toHaveBeenCalled();
+        expect(httpGetSpy).not.toHaveBeenCalled();
+        expect(result.text).toContain("Safe item");
       });
     });
 

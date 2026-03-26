@@ -9,6 +9,7 @@ import validate from "@server/middlewares/validate";
 import validateWebhook from "@server/middlewares/validateWebhook";
 import { IntegrationAuthentication, Integration } from "@server/models";
 import type { APIContext } from "@server/types";
+import { validateOAuthStateCookie } from "@server/utils/oauthState";
 import { GitHubUtils } from "../../shared/GitHubUtils";
 import env from "../env";
 import { GitHub } from "../github";
@@ -22,7 +23,10 @@ router.get(
   auth({ optional: true }),
   validate(T.GitHubCallbackSchema),
   apexAuthRedirect<T.GitHubCallbackReq>({
-    getTeamId: (ctx) => ctx.input.query.state,
+    getTeamId: (ctx) => {
+      const state = ctx.input.query.state;
+      return state ? GitHubUtils.parseState(state) : undefined;
+    },
     getRedirectPath: (ctx, team) =>
       GitHubUtils.callbackUrl({
         baseUrl: team.url,
@@ -34,7 +38,7 @@ router.get(
   async (ctx: APIContext<T.GitHubCallbackReq>) => {
     const {
       code,
-      state: teamId,
+      state,
       error,
       installation_id: installationId,
       setup_action: setupAction,
@@ -49,6 +53,22 @@ router.get(
 
     if (setupAction === T.SetupAction.request) {
       ctx.redirect(GitHubUtils.installRequestUrl());
+      return;
+    }
+
+    if (!state) {
+      ctx.redirect(GitHubUtils.errorUrl("unauthenticated"));
+      return;
+    }
+
+    const teamId = GitHubUtils.parseState(state);
+    if (!teamId) {
+      ctx.redirect(GitHubUtils.errorUrl("unauthenticated"));
+      return;
+    }
+
+    if (!validateOAuthStateCookie(ctx, "github", state)) {
+      ctx.redirect(GitHubUtils.errorUrl("unauthenticated"));
       return;
     }
 

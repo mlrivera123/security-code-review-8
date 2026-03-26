@@ -125,16 +125,10 @@ router.post(
 router.post(
   "revisions.diff",
   auth(),
-  async (ctx: APIContext) => {
-    const { fromId, toId } = ctx.request.body as {
-      fromId?: string;
-      toId?: string;
-    };
+  validate(T.RevisionsDiffSchema),
+  async (ctx: APIContext<T.RevisionsDiffReq>) => {
+    const { fromId, toId } = ctx.input.body;
     const { user } = ctx.state.auth;
-
-    if (!fromId || !toId) {
-      throw ValidationError("Both fromId and toId are required");
-    }
 
     // Verify the requesting user can access the source revision's document.
     const fromRevision = await Revision.findByPk(fromId, {
@@ -146,7 +140,11 @@ router.post(
     authorize(user, "listRevisions", document);
 
     // Load the target revision for comparison. Both must exist.
-    const toRevision = await Revision.findByPk(toId, {
+    const toRevision = await Revision.findOne({
+      where: {
+        id: toId,
+        documentId: fromRevision.documentId,
+      },
       rejectOnEmpty: true,
     });
 

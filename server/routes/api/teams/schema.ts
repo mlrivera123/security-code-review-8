@@ -77,6 +77,14 @@ export const TeamsUpdateSchema = BaseSchema.extend({
 
 export type TeamsUpdateSchemaReq = z.infer<typeof TeamsUpdateSchema>;
 
+export const TeamsConfigureSchema = BaseSchema.extend({
+  body: z.object({
+    settings: z.record(z.string(), z.unknown()),
+  }),
+});
+
+export type TeamsConfigureSchemaReq = z.infer<typeof TeamsConfigureSchema>;
+
 export const TeamsDeleteSchema = BaseSchema.extend({
   body: z.object({
     code: z.string(),

@@ -7,6 +7,7 @@ import { transaction } from "@server/middlewares/transaction";
 import validate from "@server/middlewares/validate";
 import { IntegrationAuthentication, Integration } from "@server/models";
 import type { APIContext } from "@server/types";
+import { validateOAuthStateCookie } from "@server/utils/oauthState";
 import { Linear } from "../linear";
 import UploadIntegrationLogoTask from "@server/queues/tasks/UploadIntegrationLogoTask";
 import * as T from "./schema";
@@ -22,7 +23,13 @@ router.get(
   }),
   validate(T.LinearCallbackSchema),
   apexAuthRedirect<T.LinearCallbackReq>({
-    getTeamId: (ctx) => LinearUtils.parseState(ctx.input.query.state)?.teamId,
+    getTeamId: (ctx) => {
+      try {
+        return LinearUtils.parseState(ctx.input.query.state)?.teamId;
+      } catch {
+        return undefined;
+      }
+    },
     getRedirectPath: (ctx, team) =>
       LinearUtils.callbackUrl({
         baseUrl: team.url,
@@ -39,6 +46,11 @@ router.get(
     // Check error after any sub-domain redirection. Otherwise, the user will be redirected to the root domain.
     if (error) {
       ctx.redirect(LinearUtils.errorUrl(error));
+      return;
+    }
+
+    if (!validateOAuthStateCookie(ctx, "linear", ctx.input.query.state)) {
+      ctx.redirect(LinearUtils.errorUrl("unauthenticated"));
       return;
     }
 

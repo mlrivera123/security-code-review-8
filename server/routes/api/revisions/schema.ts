@@ -66,3 +66,12 @@ export const RevisionsExportSchema = BaseSchema.extend({
 });
 
 export type RevisionsExportReq = z.infer<typeof RevisionsExportSchema>;
+
+export const RevisionsDiffSchema = BaseSchema.extend({
+  body: z.object({
+    fromId: z.uuid(),
+    toId: z.uuid(),
+  }),
+});
+
+export type RevisionsDiffReq = z.infer<typeof RevisionsDiffSchema>;

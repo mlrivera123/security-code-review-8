@@ -183,12 +183,13 @@ export default class LocalStorage extends BaseStorage {
       "FILE_STORAGE_LOCAL_ROOT_DIR is required"
     );
 
-    const baseDir = env.FILE_STORAGE_LOCAL_ROOT_DIR;
+    const baseDir = path.resolve(env.FILE_STORAGE_LOCAL_ROOT_DIR);
     const normalized = path.normalize(key).replace(/\\/g, "/");
-    const resolved = path.join(baseDir, normalized);
+    const resolved = path.resolve(baseDir, normalized);
+    const relative = path.relative(baseDir, resolved);
 
     // Ensure the resolved path is contained within the storage root.
-    if (!resolved.startsWith(baseDir)) {
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
       throw ValidationError("Invalid file path");
     }
 

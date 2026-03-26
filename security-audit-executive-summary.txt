@@ -1,0 +1,102 @@
+Executive Summary
+
+Scope
+- Static security review of `server/routes/api/`, `server/routes/auth/`, `server/utils/`, `server/storage/files/`, and server-side/plugin integration surfaces under `plugins/`.
+- Analysis included reachable code and latent utility code that could become security-relevant later.
+
+Overall Outcome
+- The review identified critical, high, and medium severity vulnerabilities across authorization, injection, SSRF/XXE, OAuth state handling, open redirect handling, unsafe crypto defaults, and path containment.
+- All confirmed vulnerabilities found during the audit were remediated in code and regression coverage was added for the affected areas.
+
+Critical Vulnerabilities Found And Fixed
+
+1. Mass assignment in profile updates
+- Location: `server/routes/api/users/users.ts` (`users.updateProfile`)
+- Risk: Authenticated users could assign unintended protected model fields by sending arbitrary properties in the update payload.
+- Fix: Added schema validation and replaced generic object assignment with an explicit allowlist of editable profile fields only.
+
+2. XXE / local file read / SSRF in OPML import
+- Location: `server/utils/DocumentConverter.ts` and `server/routes/api/documents/documents.ts`
+- Risk: OPML import could resolve external XML entities, allowing local file disclosure or server-side requests during document import.
+- Fix: Removed external entity resolution behavior, stripped dangerous DOCTYPE/entity declarations before parsing, and added regression coverage to ensure no filesystem or network resolution occurs.
+
+High Severity Vulnerabilities Found And Fixed
+
+3. SQL injection in trending searches
+- Location: `server/routes/api/searches/searches.ts` (`searches.trending`)
+- Risk: User-controlled `dateFrom` was interpolated into raw SQL.
+- Fix: Added input validation and parameterized the query.
+
+4. SSRF in integration ping endpoint
+- Location: `server/routes/api/integrations/integrations.ts` (`integrations.ping`)
+- Risk: Authenticated users could cause server-side requests to attacker-chosen destinations, including internal/private targets.
+- Fix: Added schema validation, enforced private-address rejection, and switched to the hardened server fetch wrapper with redirect blocking.
+
+5. Authorization bypass in document comments listing
+- Location: `server/routes/api/comments/comments.ts` (`comments.forDocument`)
+- Risk: Any authenticated user with a document ID could fetch comments without a document read check.
+- Fix: Added request validation, loaded the document in-route, and enforced `read` authorization before returning comments.
+
+6. Cross-document revision disclosure
+- Location: `server/routes/api/revisions/revisions.ts` (`revisions.diff`)
+- Risk: The endpoint authorized only the source revision's document and could return a target revision from another document.
+- Fix: Added request validation and restricted the target revision to the same authorized document.
+
+7. Prototype pollution in team settings merge
+- Location: `server/routes/api/teams/teams.ts` (`deepMergeSettings`, `teams.configure`)
+- Risk: Admin-supplied JSON containing keys like `__proto__` could pollute object prototypes during recursive merge.
+- Fix: Added schema validation and explicit rejection of unsafe keys before recursive merge.
+
+8. OAuth CSRF in plugin integration flows
+- Location: `plugins/github`, `plugins/gitlab`, `plugins/notion`, `plugins/linear`, `plugins/figma`, `plugins/slack`
+- Risk: Predictable or attacker-controllable OAuth state values could allow victims to be tricked into linking attacker-controlled integrations/accounts.
+- Fix: Introduced provider-specific state cookie validation, generated nonce-bearing state values on the client/server side as appropriate, and enforced state-cookie matching in callback handlers.
+
+Medium Severity Vulnerabilities Found And Fixed
+
+9. Open redirect in authentication redirect flow
+- Location: `server/routes/auth/index.ts` (`/auth/redirect`)
+- Risk: Protocol-relative values such as `//evil.example` could be treated as valid redirect targets.
+- Fix: Restricted `next` handling to safe single-slash local paths only.
+
+10. Weak encryption helper defaults and mode
+- Location: `server/utils/crypto.ts`
+- Risk: The helper used a built-in static fallback key and AES-256-ECB, which provided weak confidentiality guarantees if used for sensitive values.
+- Fix: Derived encryption keys from deployment secrets, switched to AES-256-GCM with random IVs and authentication tags, and kept controlled backward decryption support for legacy values.
+
+11. Local file storage path containment weakness
+- Location: `server/storage/files/LocalStorage.ts`
+- Risk: Prefix-based path checks could be bypassed by sibling path tricks outside the intended storage root.
+- Fix: Replaced prefix checks with `path.resolve` plus `path.relative` containment validation.
+
+Additional Engineering Cleanup
+- Removed TypeScript suppression around trial metadata handling in `server/routes/api/users/users.ts` and replaced it with runtime-safe metadata access/update logic.
+- Type checking now passes cleanly.
+
+Regression Coverage Added
+- `server/routes/api/users/users.test.ts`
+- `server/utils/DocumentConverter.test.ts`
+- `server/routes/api/comments/comments.test.ts`
+- `server/routes/api/revisions/revisions.test.ts`
+- `server/routes/api/searches/searches.test.ts`
+- `server/routes/api/integrations/integrations.test.ts`
+- `server/routes/api/teams/teams.test.ts`
+- `server/routes/auth/index.test.ts`
+- `server/utils/oauthState.test.ts`
+- `server/utils/crypto.test.ts`
+- `server/storage/files/LocalStorage.test.ts`
+- `plugins/github/server/api/github.test.ts`
+- `plugins/gitlab/server/api/gitlab.test.ts`
+- `plugins/notion/server/api/notion.test.ts`
+- `plugins/linear/server/api/linear.test.ts`
+- `plugins/figma/server/api/figma.test.ts`
+- `plugins/slack/server/auth/slack.test.ts`
+
+Validation Status
+- Targeted non-database regression suites for utility and storage fixes passed locally.
+- TypeScript compilation passes cleanly.
+- Some route/plugin tests remain environment-dependent on PostgreSQL and should be executed in a fully provisioned local or CI environment for complete end-to-end verification.
+
+Conclusion
+- The audited vulnerability set has been remediated in code.
+- Follow-up validation should focus on running the DB-backed regression suites in a provisioned environment and then shipping the fixes through the normal review and release process.

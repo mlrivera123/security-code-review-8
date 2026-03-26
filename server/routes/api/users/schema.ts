@@ -192,3 +192,11 @@ export const UsersInviteSchema = z.object({
 });
 
 export type UsersInviteReq = z.infer<typeof UsersInviteSchema>;
+
+export const UsersRequestAccessSchema = BaseSchema.extend({
+  body: z.object({
+    resourceId: z.uuid(),
+  }),
+});
+
+export type UsersRequestAccessReq = z.infer<typeof UsersRequestAccessSchema>;

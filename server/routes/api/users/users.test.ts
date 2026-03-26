@@ -763,6 +763,58 @@ describe("#users.update", () => {
   });
 });
 
+describe("#users.updateProfile", () => {
+  it("should update allowed profile fields", async () => {
+    const user = await buildUser();
+    const res = await server.post("/api/users.updateProfile", {
+      body: {
+        token: user.getJwtToken(),
+        name: "Updated profile",
+        timezone: "Asia/Calcutta",
+      },
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(200);
+    expect(body.data.name).toEqual("Updated profile");
+    expect(body.data.timezone).toEqual("Asia/Calcutta");
+  });
+
+  it("should ignore protected fields in the payload", async () => {
+    const user = await buildUser({ role: UserRole.Member });
+    const res = await server.post("/api/users.updateProfile", {
+      body: {
+        token: user.getJwtToken(),
+        role: UserRole.Admin,
+      },
+    });
+    const body = await res.json();
+
+    await user.reload();
+
+    expect(res.status).toEqual(200);
+    expect(body.data.role).toEqual(UserRole.Member);
+    expect(user.role).toEqual(UserRole.Member);
+  });
+});
+
+describe("#users.requestAccess", () => {
+  it("should not return the verification PIN in the response", async () => {
+    const user = await buildUser();
+    const res = await server.post("/api/users.requestAccess", {
+      body: {
+        token: user.getJwtToken(),
+        resourceId: faker.string.uuid(),
+      },
+    });
+    const body = await res.json();
+
+    expect(res.status).toEqual(200);
+    expect(body.success).toEqual(true);
+    expect(body.debug).toBeUndefined();
+  });
+});
+
 describe("#users.updateEmail", () => {
   describe("post", () => {
     it("should trigger verification email", async () => {

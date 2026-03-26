@@ -110,3 +110,12 @@ export const CommentsReactionSchema = z.object({
 });
 
 export type CommentsReactionReq = z.infer<typeof CommentsReactionSchema>;
+
+export const CommentsForDocumentSchema = BaseSchema.extend({
+  body: z.object({
+    documentId: z.uuid(),
+    includeResolved: z.boolean().optional(),
+  }),
+});
+
+export type CommentsForDocumentReq = z.infer<typeof CommentsForDocumentSchema>;

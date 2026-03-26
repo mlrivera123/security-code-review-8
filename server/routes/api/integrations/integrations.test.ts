@@ -225,3 +225,18 @@ describe("#integrations.delete", () => {
     expect(intg?.deletedAt).not.toBeNull();
   });
 });
+
+describe("#integrations.ping", () => {
+  it("should reject requests to private IP addresses", async () => {
+    const user = await buildUser();
+
+    const res = await server.post("/api/integrations.ping", {
+      body: {
+        token: user.getJwtToken(),
+        url: "http://127.0.0.1/internal",
+      },
+    });
+
+    expect(res.status).toEqual(400);
+  });
+});
