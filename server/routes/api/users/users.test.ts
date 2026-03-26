@@ -1,7 +1,7 @@
 import { faker } from "@faker-js/faker";
 import { TeamPreference, UserRole } from "@shared/types";
 import ConfirmUpdateEmail from "@server/emails/templates/ConfirmUpdateEmail";
-import { TeamDomain } from "@server/models";
+import { TeamDomain, User } from "@server/models";
 import {
   buildTeam,
   buildAdmin,
@@ -1066,5 +1066,171 @@ describe("#users.activate", () => {
     const body = await res.json();
     expect(res.status).toEqual(403);
     expect(body).toMatchSnapshot();
+  });
+});
+
+// Regression: CWE-915 – mass assignment. Before the fix the entire request
+// body was spread into the user model, allowing privilege escalation by
+// setting `role` or other sensitive columns. Now only an explicit allowlist
+// (name, avatarUrl, language, preferences, timezone) is applied.
+describe("#users.updateProfile", () => {
+  it("should require authentication", async () => {
+    const res = await server.post("/api/users.updateProfile");
+    expect(res.status).toEqual(401);
+  });
+
+  it("should update allowlisted profile fields", async () => {
+    const user = await buildUser();
+    const res = await server.post("/api/users.updateProfile", {
+      body: {
+        token: user.getJwtToken(),
+        name: "Updated Name",
+        language: "de_DE",
+      },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data.name).toEqual("Updated Name");
+    expect(body.data.language).toEqual("de_DE");
+  });
+
+  it("should ignore attempts to escalate role", async () => {
+    const user = await buildUser();
+    expect(user.role).toEqual(UserRole.Member);
+
+    const res = await server.post("/api/users.updateProfile", {
+      body: {
+        token: user.getJwtToken(),
+        name: "Sneaky",
+        role: UserRole.Admin,
+      },
+    });
+    expect(res.status).toEqual(200);
+
+    const reloaded = await User.findByPk(user.id);
+    expect(reloaded!.role).toEqual(UserRole.Member);
+    expect(reloaded!.isAdmin).toBe(false);
+  });
+
+  it("should ignore attempts to change teamId", async () => {
+    const user = await buildUser();
+    const otherTeam = await buildTeam();
+
+    const res = await server.post("/api/users.updateProfile", {
+      body: {
+        token: user.getJwtToken(),
+        name: "Sneaky",
+        teamId: otherTeam.id,
+      },
+    });
+    expect(res.status).toEqual(200);
+
+    const reloaded = await User.findByPk(user.id);
+    expect(reloaded!.teamId).toEqual(user.teamId);
+    expect(reloaded!.teamId).not.toEqual(otherTeam.id);
+  });
+
+  it("should ignore attempts to overwrite jwtSecret", async () => {
+    const user = await buildUser();
+    const originalSecret = user.jwtSecret;
+
+    await server.post("/api/users.updateProfile", {
+      body: {
+        token: user.getJwtToken(),
+        jwtSecret: "attacker-controlled",
+      },
+    });
+
+    const reloaded = await User.findByPk(user.id);
+    expect(reloaded!.jwtSecret).toEqual(originalSecret);
+  });
+});
+
+// Regression: CWE-338/CWE-200 – weak PRNG and PIN leakage. The PIN is now
+// generated with crypto.randomInt and never returned in the HTTP response.
+describe("#users.requestAccess", () => {
+  it("should require authentication", async () => {
+    const res = await server.post("/api/users.requestAccess");
+    expect(res.status).toEqual(401);
+  });
+
+  it("should not return the PIN in the response body", async () => {
+    const user = await buildUser();
+    const res = await server.post("/api/users.requestAccess", {
+      body: {
+        token: user.getJwtToken(),
+        resourceId: faker.string.uuid(),
+      },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.success).toBe(true);
+    // The PIN must only be delivered out-of-band (email).
+    expect(body).not.toHaveProperty("pin");
+    expect(body).not.toHaveProperty("debug");
+    expect(JSON.stringify(body)).not.toMatch(/\b\d{6}\b/);
+  });
+
+  it("should require resourceId", async () => {
+    const user = await buildUser();
+    const res = await server.post("/api/users.requestAccess", {
+      body: { token: user.getJwtToken() },
+    });
+    expect(res.status).toEqual(400);
+  });
+});
+
+// Regression: CWE-367 – TOCTOU race on trial activation. The check for an
+// existing trial and the write now happen inside a single transaction with
+// a row-level LOCK.UPDATE, making concurrent activations serialize.
+describe("#users.activateTrial", () => {
+  it("should require authentication", async () => {
+    const res = await server.post("/api/users.activateTrial");
+    expect(res.status).toEqual(401);
+  });
+
+  it("should activate a trial once", async () => {
+    const user = await buildUser();
+    const res = await server.post("/api/users.activateTrial", {
+      body: { token: user.getJwtToken(), plan: "pro" },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.success).toBe(true);
+    expect(body.plan).toEqual("pro");
+  });
+
+  it("should reject a second sequential activation", async () => {
+    const user = await buildUser();
+    await server.post("/api/users.activateTrial", {
+      body: { token: user.getJwtToken(), plan: "pro" },
+    });
+    const second = await server.post("/api/users.activateTrial", {
+      body: { token: user.getJwtToken(), plan: "pro" },
+    });
+    expect(second.status).toEqual(400);
+  });
+
+  it("should allow at most one activation under concurrent load", async () => {
+    const user = await buildUser();
+    // Fire 10 requests in parallel. The row lock must ensure exactly one
+    // succeeds and the remainder see the already-activated state.
+    const results = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        server.post("/api/users.activateTrial", {
+          body: { token: user.getJwtToken(), plan: "pro" },
+        })
+      )
+    );
+    const successes = results.filter((r) => r.status === 200);
+    expect(successes).toHaveLength(1);
+  });
+
+  it("should require plan", async () => {
+    const user = await buildUser();
+    const res = await server.post("/api/users.activateTrial", {
+      body: { token: user.getJwtToken() },
+    });
+    expect(res.status).toEqual(400);
   });
 });

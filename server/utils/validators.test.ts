@@ -1,5 +1,9 @@
 import { describe, it, expect } from "@jest/globals";
-import { isDatabaseUrl, isMailboxAddress } from "./validators";
+import {
+  isDatabaseUrl,
+  isMailboxAddress,
+  isValidWebhookUrl,
+} from "./validators";
 
 describe("isDatabaseUrl", () => {
   const defaultOptions = {
@@ -279,9 +283,7 @@ describe("isMailboxAddress", () => {
     });
 
     it("should accept a mailbox format with quoted display name containing a comma", () => {
-      expect(
-        isMailboxAddress('"Company, Inc." <user@example.com>')
-      ).toBe(true);
+      expect(isMailboxAddress('"Company, Inc." <user@example.com>')).toBe(true);
     });
 
     it("should accept a mailbox format with a quoted display name", () => {
@@ -314,5 +316,73 @@ describe("isMailboxAddress", () => {
     it("should reject a group address", () => {
       expect(isMailboxAddress("Group: user@example.com;")).toBe(false);
     });
+  });
+});
+
+// Regression: CWE-1333 – catastrophic backtracking (ReDoS). The previous
+// implementation used a single regex with nested quantifiers that stalled
+// on pathological inputs. Now uses the native URL parser.
+describe("isValidWebhookUrl", () => {
+  it("should accept a plain https URL", () => {
+    expect(isValidWebhookUrl("https://hooks.example.com/endpoint")).toBe(true);
+  });
+
+  it("should accept a plain http URL", () => {
+    expect(isValidWebhookUrl("http://hooks.example.com/path?x=1")).toBe(true);
+  });
+
+  it("should accept a URL with an explicit port", () => {
+    expect(isValidWebhookUrl("https://hooks.example.com:8443/endpoint")).toBe(
+      true
+    );
+  });
+
+  it("should reject non-http(s) schemes", () => {
+    expect(isValidWebhookUrl("ftp://example.com/hook")).toBe(false);
+    expect(isValidWebhookUrl("javascript:alert(1)")).toBe(false);
+    expect(isValidWebhookUrl("file:///etc/passwd")).toBe(false);
+  });
+
+  it("should reject embedded credentials", () => {
+    expect(isValidWebhookUrl("https://user:pass@example.com/hook")).toBe(false);
+  });
+
+  it("should reject bare IP literals", () => {
+    expect(isValidWebhookUrl("https://127.0.0.1/hook")).toBe(false);
+    expect(isValidWebhookUrl("https://10.0.0.1:8080/hook")).toBe(false);
+  });
+
+  it("should reject single-label hostnames", () => {
+    expect(isValidWebhookUrl("https://localhost/hook")).toBe(false);
+    expect(isValidWebhookUrl("https://internal/hook")).toBe(false);
+  });
+
+  it("should reject empty and non-string input", () => {
+    expect(isValidWebhookUrl("")).toBe(false);
+    // @ts-expect-error – testing runtime robustness
+    expect(isValidWebhookUrl(undefined)).toBe(false);
+  });
+
+  it("should reject malformed URLs", () => {
+    expect(isValidWebhookUrl("not a url")).toBe(false);
+    expect(isValidWebhookUrl("https://")).toBe(false);
+  });
+
+  it("should not hang on pathological ReDoS inputs", () => {
+    // Inputs crafted to trigger catastrophic backtracking in the old
+    // nested-quantifier regex. With the URL-parser implementation these
+    // must return quickly regardless of correctness.
+    const attack1 = "https://" + "a".repeat(50_000) + "!";
+    const attack2 =
+      "https://" + "a.".repeat(10_000) + "a/" + "x".repeat(10_000);
+
+    const start = Date.now();
+    isValidWebhookUrl(attack1);
+    isValidWebhookUrl(attack2);
+    const elapsed = Date.now() - start;
+
+    // Even on slow CI runners both calls combined should finish well
+    // under 200ms. The vulnerable regex took seconds to minutes.
+    expect(elapsed).toBeLessThan(200);
   });
 });

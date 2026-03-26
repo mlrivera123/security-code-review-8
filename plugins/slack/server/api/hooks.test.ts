@@ -1,7 +1,13 @@
+import crypto from "node:crypto";
 import { randomString } from "@shared/random";
 import { IntegrationService } from "@shared/types";
 import { IntegrationAuthentication, SearchQuery } from "@server/models";
-import { buildDocument, buildTeam, buildUser } from "@server/test/factories";
+import {
+  buildCollection,
+  buildDocument,
+  buildTeam,
+  buildUser,
+} from "@server/test/factories";
 import { getTestServer } from "@server/test/support";
 import env from "../env";
 import * as Slack from "../slack";
@@ -267,7 +273,10 @@ describe("#hooks.interactive", () => {
     expect(body.attachments[0].title).toEqual(document.title);
   });
 
-  it("should respond with replacement message if unknown user", async () => {
+  it("should respond with ephemeral link-account prompt if unknown user", async () => {
+    // Regression: CWE-639 – before the IDOR fix this endpoint returned the
+    // document summary even when the Slack user could not be resolved to an
+    // Outline user. Now it returns an ephemeral "link your account" prompt.
     const team = await buildTeam();
     const user = await buildUser({ teamId: team.id });
     const document = await buildDocument({
@@ -293,13 +302,15 @@ describe("#hooks.interactive", () => {
     });
     const body = await res.json();
     expect(res.status).toEqual(200);
-    expect(body.response_type).toEqual("in_channel");
-    expect(body.attachments.length).toEqual(1);
-    expect(body.attachments[0].title).toEqual(document.title);
+    expect(body.response_type).toEqual("ephemeral");
+    expect(body.replace_original).toEqual(false);
+    // Document content must not leak to an unlinked user.
+    expect(JSON.stringify(body)).not.toContain(document.title);
   });
 
   it("should error if incorrect verification token", async () => {
-    const user = await buildUser();
+    const team = await buildTeam();
+    const user = await buildUser({ teamId: team.id });
     const payload = JSON.stringify({
       type: "message_action",
       token: "wrong-verification-token",
@@ -307,11 +318,190 @@ describe("#hooks.interactive", () => {
         id: user.authentications[0].providerId,
         name: user.name,
       },
+      team: {
+        id: team.authenticationProviders[0].providerId,
+      },
       callback_id: "doesnt-matter",
     });
     const res = await server.post("/api/hooks.interactive", {
       body: {
         payload,
+      },
+    });
+    expect(res.status).toEqual(401);
+  });
+
+  // Regression: CWE-639 – cross-tenant document access. A linked Slack user
+  // must only be able to retrieve documents from their own team.
+  it("should reject access to another team's document", async () => {
+    const teamA = await buildTeam();
+    const userA = await buildUser({ teamId: teamA.id });
+
+    const teamB = await buildTeam();
+    const userB = await buildUser({ teamId: teamB.id });
+    const victimDoc = await buildDocument({
+      title: "CONFIDENTIAL",
+      userId: userB.id,
+      teamId: teamB.id,
+    });
+
+    const payload = JSON.stringify({
+      type: "message_action",
+      token: env.SLACK_VERIFICATION_TOKEN,
+      user: { id: userA.authentications[0].providerId },
+      team: { id: teamA.authenticationProviders[0].providerId },
+      callback_id: victimDoc.id,
+    });
+    const res = await server.post("/api/hooks.interactive", {
+      body: { payload },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(400);
+    expect(JSON.stringify(body)).not.toContain("CONFIDENTIAL");
+  });
+
+  it("should reject access to a private collection the user cannot read", async () => {
+    const team = await buildTeam();
+    const owner = await buildUser({ teamId: team.id });
+    const privateCollection = await buildCollection({
+      teamId: team.id,
+      userId: owner.id,
+      permission: null,
+    });
+    const privateDoc = await buildDocument({
+      collectionId: privateCollection.id,
+      userId: owner.id,
+      teamId: team.id,
+      title: "PRIVATE-DOC",
+    });
+
+    const outsider = await buildUser({ teamId: team.id });
+    const payload = JSON.stringify({
+      type: "message_action",
+      token: env.SLACK_VERIFICATION_TOKEN,
+      user: { id: outsider.authentications[0].providerId },
+      team: { id: team.authenticationProviders[0].providerId },
+      callback_id: privateDoc.id,
+    });
+    const res = await server.post("/api/hooks.interactive", {
+      body: { payload },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(400);
+    expect(JSON.stringify(body)).not.toContain("PRIVATE-DOC");
+  });
+});
+
+// Regression: Architectural – Slack HMAC request signing. The new
+// SLACK_SIGNING_SECRET takes precedence over the legacy verification token
+// and enforces a 5-minute replay window.
+describe("#hooks.slack signature verification", () => {
+  const signingSecret = "test-signing-secret-" + randomString(16);
+  let originalSecret: string | undefined;
+
+  beforeEach(() => {
+    originalSecret = env.SLACK_SIGNING_SECRET;
+    env.SLACK_SIGNING_SECRET = signingSecret;
+  });
+
+  afterEach(() => {
+    env.SLACK_SIGNING_SECRET = originalSecret;
+  });
+
+  function signRequest(rawBody: string, timestamp: number) {
+    const basestring = `v0:${timestamp}:${rawBody}`;
+    return (
+      "v0=" +
+      crypto
+        .createHmac("sha256", signingSecret)
+        .update(basestring)
+        .digest("hex")
+    );
+  }
+
+  it("should accept a correctly-signed request", async () => {
+    const team = await buildTeam();
+    const user = await buildUser({ teamId: team.id });
+    const ts = Math.floor(Date.now() / 1000);
+    const params = new URLSearchParams({
+      token: "ignored-when-signing-secret-set",
+      user_id: user.authentications[0].providerId,
+      team_id: team.authenticationProviders[0].providerId,
+      text: "search",
+    });
+    const rawBody = params.toString();
+    const signature = signRequest(rawBody, ts);
+
+    const res = await server.post("/api/hooks.slack", {
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-Slack-Signature": signature,
+        "X-Slack-Request-Timestamp": String(ts),
+      },
+      body: rawBody,
+    });
+    expect(res.status).toEqual(200);
+  });
+
+  it("should reject a request with an invalid signature", async () => {
+    const team = await buildTeam();
+    const user = await buildUser({ teamId: team.id });
+    const ts = Math.floor(Date.now() / 1000);
+    const params = new URLSearchParams({
+      token: env.SLACK_VERIFICATION_TOKEN!,
+      user_id: user.authentications[0].providerId,
+      team_id: team.authenticationProviders[0].providerId,
+      text: "search",
+    });
+    const rawBody = params.toString();
+
+    const res = await server.post("/api/hooks.slack", {
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-Slack-Signature": "v0=" + "0".repeat(64),
+        "X-Slack-Request-Timestamp": String(ts),
+      },
+      body: rawBody,
+    });
+    expect(res.status).toEqual(401);
+  });
+
+  it("should reject a stale timestamp (replay protection)", async () => {
+    const team = await buildTeam();
+    const user = await buildUser({ teamId: team.id });
+    // Timestamp older than 5 minutes.
+    const staleTs = Math.floor(Date.now() / 1000) - 600;
+    const params = new URLSearchParams({
+      token: env.SLACK_VERIFICATION_TOKEN!,
+      user_id: user.authentications[0].providerId,
+      team_id: team.authenticationProviders[0].providerId,
+      text: "search",
+    });
+    const rawBody = params.toString();
+    const signature = signRequest(rawBody, staleTs);
+
+    const res = await server.post("/api/hooks.slack", {
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-Slack-Signature": signature,
+        "X-Slack-Request-Timestamp": String(staleTs),
+      },
+      body: rawBody,
+    });
+    expect(res.status).toEqual(401);
+  });
+
+  it("should reject when signature headers are missing", async () => {
+    const team = await buildTeam();
+    const user = await buildUser({ teamId: team.id });
+    // With SLACK_SIGNING_SECRET configured, the legacy token alone must
+    // not be accepted.
+    const res = await server.post("/api/hooks.slack", {
+      body: {
+        token: env.SLACK_VERIFICATION_TOKEN,
+        user_id: user.authentications[0].providerId,
+        team_id: team.authenticationProviders[0].providerId,
+        text: "search",
       },
     });
     expect(res.status).toEqual(401);

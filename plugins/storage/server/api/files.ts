@@ -22,6 +22,7 @@ import type LocalStorage from "@server/storage/files/LocalStorage";
 import type { APIContext } from "@server/types";
 import { RateLimiterStrategy } from "@server/utils/RateLimiter";
 import { getJWTPayload } from "@server/utils/jwt";
+import { ValidateKey } from "@server/validation";
 import * as T from "./schema";
 
 const router = new Router();
@@ -204,8 +205,12 @@ router.get(
     if (!key) {
       throw ValidationError("key is required");
     }
+    if (!ValidateKey.isValid(key)) {
+      throw ValidationError(ValidateKey.message);
+    }
+    const safeKey = ValidateKey.sanitize(key);
 
-    const attachment = await Attachment.findByKey(key);
+    const attachment = await Attachment.findByKey(safeKey);
     if (!attachment) {
       throw NotFoundError();
     }
@@ -216,10 +221,18 @@ router.get(
     const displayName = filename ?? attachment.name;
 
     // Set download headers so the browser treats this as a file save.
-    ctx.set("Content-Type", attachment.contentType || "application/octet-stream");
-    ctx.set("Content-Disposition", `attachment; filename="${displayName}"`);
+    // Use the content-disposition library to correctly encode the filename
+    // and prevent header injection via quote or CRLF characters.
+    ctx.set(
+      "Content-Type",
+      attachment.contentType || "application/octet-stream"
+    );
+    ctx.set(
+      "Content-Disposition",
+      contentDisposition(displayName, { type: "attachment" })
+    );
 
-    ctx.body = await FileStorage.getFileStream(key);
+    ctx.body = await FileStorage.getFileStream(safeKey);
   }
 );
 

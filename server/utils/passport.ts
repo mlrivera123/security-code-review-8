@@ -19,15 +19,16 @@ export class StateStore {
 
   key = "state";
 
-  store = (
+  store = async (
     ctx: Context,
     verifierOrCallback: StateStoreStoreCallback | string,
     _state?: Record<string, Primitive>,
     _meta?: unknown,
     cb?: StateStoreStoreCallback
   ) => {
-    // token is a short lived one-time pad to prevent replay attacks
-    const token = crypto.randomBytes(8).toString("hex");
+    // token is a short lived one-time pad to prevent CSRF and replay attacks.
+    // 128 bits of entropy per RFC 6749 §10.12 recommendation.
+    const token = crypto.randomBytes(16).toString("hex");
 
     // Note parameters are based on whether PKCE is in use or not, this is parameters
     // of how the underlying library is architected, see:
@@ -45,7 +46,31 @@ export class StateStore {
     // that is passed via query param from the auth provider component.
     const clientInput = ctx.query.client?.toString();
     const client = clientInput === Client.Desktop ? Client.Desktop : Client.Web;
-    const host = ctx.query.host?.toString() || parseDomain(ctx.hostname).host;
+
+    // Validate the caller-supplied host to prevent open redirects on auth
+    // error. In cloud-hosted mode the host must be a subdomain of our base
+    // domain or a registered team custom domain – never an arbitrary
+    // attacker-controlled value.
+    const fallbackHost = parseDomain(ctx.hostname).host;
+    const requestedHost = ctx.query.host?.toString();
+    let host = fallbackHost;
+    if (requestedHost && env.isCloudHosted) {
+      const requestedDomain = parseDomain(requestedHost);
+      if (requestedDomain.teamSubdomain) {
+        // Subdomain of our base – safe by construction.
+        host = requestedHost;
+      } else if (requestedDomain.custom) {
+        // Custom domain – must be registered to a team.
+        const team = await Team.findOne({
+          where: { domain: requestedDomain.host },
+        });
+        if (team) {
+          host = requestedHost;
+        }
+      }
+    } else if (requestedHost) {
+      host = requestedHost;
+    }
     const accessToken = ctx.cookies.get("accessToken");
     const state = buildState({
       host,

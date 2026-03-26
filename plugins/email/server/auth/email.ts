@@ -156,7 +156,10 @@ const emailCallback = async (ctx: APIContext<T.EmailCallbackReq>) => {
     }
   } catch (err) {
     Logger.debug("authentication", err);
-    return ctx.redirect(`/?notice=auth-error&description=${err.message}`);
+    // Never reflect raw error messages into the URL – they may contain
+    // characters that break out of the query-string context or leak
+    // internal details. Log server-side and return a generic notice.
+    return ctx.redirect(`/?notice=auth-error`);
   }
 
   if (!user.team.emailSigninEnabled) {

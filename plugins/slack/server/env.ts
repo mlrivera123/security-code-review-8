@@ -39,10 +39,24 @@ class SlackPluginEnvironment extends Environment {
 
   /**
    * Secret to verify webhook requests received from Slack.
+   *
+   * @deprecated Use SLACK_SIGNING_SECRET instead. Verification tokens were
+   * deprecated by Slack in 2018 and are transmitted in every request body.
    */
   @IsOptional()
   public SLACK_VERIFICATION_TOKEN = this.toOptionalString(
     environment.SLACK_VERIFICATION_TOKEN
+  );
+
+  /**
+   * Signing secret used to verify webhook requests from Slack via the
+   * `X-Slack-Signature` HMAC-SHA256 header. Preferred over the deprecated
+   * verification token.
+   * See: https://api.slack.com/authentication/verifying-requests-from-slack
+   */
+  @IsOptional()
+  public SLACK_SIGNING_SECRET = this.toOptionalString(
+    environment.SLACK_SIGNING_SECRET
   );
 
   /**

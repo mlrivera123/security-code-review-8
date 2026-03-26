@@ -52,6 +52,10 @@ if (env.AZURE_CLIENT_ID && env.AZURE_CLIENT_SECRET) {
       ) => void
     ) {
       try {
+        // Note: id_token is decoded but NOT cryptographically verified here.
+        // Identity-critical fields (email, providerId) must come from the
+        // Microsoft Graph API responses below, which are authenticated via
+        // the access token, rather than from unverified id_token claims.
         // see docs for what the fields in profile represent here:
         // https://docs.microsoft.com/en-us/azure/active-directory/develop/access-tokens
         const profile = jwt.decode(params.id_token) as jwt.JwtPayload;
@@ -83,12 +87,13 @@ if (env.AZURE_CLIENT_ID && env.AZURE_CLIENT_SECRET) {
 
         const organization = organizationResponse.value[0];
 
-        // Note: userPrincipalName is last here for backwards compatibility with
-        // previous versions of Outline that did not include it.
+        // Prefer the authenticated Graph API response over unverified
+        // id_token claims. userPrincipalName is last for backwards
+        // compatibility with previous versions of Outline.
         const email =
-          profile.email ||
           profileResponse.mail ||
-          profileResponse.userPrincipalName;
+          profileResponse.userPrincipalName ||
+          profile.email;
 
         if (!email) {
           throw MicrosoftGraphError(
@@ -118,16 +123,20 @@ if (env.AZURE_CLIENT_ID && env.AZURE_CLIENT_SECRET) {
             subdomain,
           },
           user: {
-            name: profile.name,
+            name: profileResponse.displayName || profile.name,
             email,
             avatarUrl: profile.picture,
           },
           authenticationProvider: {
             name: config.id,
-            providerId: profile.tid,
+            // organization.id comes from the authenticated Graph API call,
+            // not the unverified id_token `tid` claim.
+            providerId: organization.id,
           },
           authentication: {
-            providerId: profile.oid,
+            // profileResponse.id comes from the authenticated Graph API call,
+            // not the unverified id_token `oid` claim.
+            providerId: profileResponse.id,
             accessToken,
             refreshToken,
             expiresIn: params.expires_in,

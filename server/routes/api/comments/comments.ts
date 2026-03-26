@@ -484,7 +484,9 @@ router.post(
 router.post(
   "comments.forDocument",
   auth(),
+  feature(TeamPreference.Commenting),
   async (ctx: APIContext) => {
+    const { user } = ctx.state.auth;
     const { documentId, includeResolved = false } = ctx.request.body as {
       documentId?: string;
       includeResolved?: boolean;
@@ -496,12 +498,16 @@ router.post(
       return;
     }
 
-    // Fetch all comments for the requested document. Callers are expected to
-    // have already loaded the document and confirmed access; this endpoint is
-    // optimised for inline comment panels that need all threads at once.
+    // Verify the requesting user can read the document before returning its
+    // comments. Never trust client-side access checks on a server endpoint.
+    const document = await Document.findByPk(documentId, {
+      userId: user.id,
+    });
+    authorize(user, "read", document);
+
     const comments = await Comment.findAll({
       where: {
-        documentId,
+        documentId: document.id,
         ...(includeResolved ? {} : { resolvedAt: null }),
       },
       order: [["createdAt", "ASC"]],

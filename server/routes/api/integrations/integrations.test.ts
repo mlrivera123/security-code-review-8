@@ -1,6 +1,9 @@
 import { IntegrationService, IntegrationType } from "@shared/types";
 import type { User } from "@server/models";
 import Integration from "@server/models/Integration";
+import fetch from "@server/utils/fetch";
+
+jest.mock("@server/utils/fetch");
 import {
   buildAdmin,
   buildTeam,
@@ -223,5 +226,89 @@ describe("#integrations.delete", () => {
 
     const intg = await Integration.findByPk(integration.id);
     expect(intg?.deletedAt).not.toBeNull();
+  });
+});
+
+// Regression: CWE-918 – SSRF in integrations.ping. The endpoint now uses
+// the SSRF-guarded fetch wrapper, is restricted to admins, rate-limited,
+// and refuses to follow redirects.
+describe("#integrations.ping", () => {
+  const mockFetch = fetch as jest.MockedFunction<typeof fetch>;
+
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue({ status: 200 } as Response);
+  });
+
+  it("should require authentication", async () => {
+    const res = await server.post("/api/integrations.ping");
+    expect(res.status).toEqual(401);
+  });
+
+  it("should require admin role", async () => {
+    const user = await buildUser();
+    const res = await server.post("/api/integrations.ping", {
+      body: { token: user.getJwtToken(), url: "https://example.com" },
+    });
+    expect(res.status).toEqual(403);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("should require url", async () => {
+    const admin = await buildAdmin();
+    const res = await server.post("/api/integrations.ping", {
+      body: { token: admin.getJwtToken() },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.ok).toBe(false);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("should reject non-http(s) schemes", async () => {
+    const admin = await buildAdmin();
+    for (const url of [
+      "file:///etc/passwd",
+      "gopher://localhost:11211/",
+      "ftp://internal.example.com/",
+    ]) {
+      const res = await server.post("/api/integrations.ping", {
+        body: { token: admin.getJwtToken(), url },
+      });
+      const body = await res.json();
+      expect(body.ok).toBe(false);
+    }
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("should use the SSRF-guarded fetch with redirect: error", async () => {
+    const admin = await buildAdmin();
+    const res = await server.post("/api/integrations.ping", {
+      body: { token: admin.getJwtToken(), url: "https://example.com/hook" },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.ok).toBe(true);
+    expect(mockFetch).toHaveBeenCalledWith(
+      "https://example.com/hook",
+      expect.objectContaining({
+        method: "HEAD",
+        redirect: "error",
+      })
+    );
+  });
+
+  it("should return unreachable when the guarded fetch blocks the request", async () => {
+    // Simulate request-filtering-agent rejecting a private IP.
+    mockFetch.mockRejectedValue(
+      new Error("DNS lookup 10.0.0.1 is not allowed")
+    );
+    const admin = await buildAdmin();
+    const res = await server.post("/api/integrations.ping", {
+      body: { token: admin.getJwtToken(), url: "https://internal.example" },
+    });
+    const body = await res.json();
+    expect(body.ok).toBe(false);
+    expect(body.error).toEqual("Unreachable");
   });
 });

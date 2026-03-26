@@ -261,3 +261,48 @@ describe("email", () => {
     });
   });
 });
+
+// Regression: CWE-209 – error reflection into redirect URL. The raw
+// err.message was previously inserted into the `description` query param;
+// it is now logged server-side and the client receives only a generic
+// `notice=auth-error`.
+describe("email.callback", () => {
+  it("should return a generic notice on invalid token", async () => {
+    const res = await server.post("/auth/email.callback", {
+      body: { token: "not-a-valid-jwt", follow: true },
+      redirect: "manual",
+    });
+    expect(res.status).toEqual(302);
+    const location = res.headers.get("location")!;
+    expect(location).toContain("notice=auth-error");
+    // Raw error text must not leak into the URL.
+    expect(location).not.toMatch(/Invalid/i);
+    expect(location).not.toMatch(/jwt/i);
+    expect(location).not.toMatch(/token/i);
+  });
+
+  it("should not reflect exception details for an expired token", async () => {
+    const user = await buildGuestUser();
+    // Force an expired token by backdating createdAt far in the past.
+    const jwt = await import("jsonwebtoken");
+    const expired = jwt.default.sign(
+      {
+        id: user.id,
+        type: "email-signin",
+        createdAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+      },
+      user.jwtSecret,
+      { algorithm: "HS256" }
+    );
+
+    const res = await server.post("/auth/email.callback", {
+      body: { token: expired, follow: true },
+      redirect: "manual",
+    });
+    expect(res.status).toEqual(302);
+    const location = res.headers.get("location")!;
+    expect(location).toContain("notice=auth-error");
+    expect(location).not.toMatch(/Expired/i);
+    expect(location).not.toContain("description=");
+  });
+});

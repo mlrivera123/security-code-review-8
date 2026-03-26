@@ -68,6 +68,9 @@ api.use(
       maxFieldsSize: 10 * 1024 * 1024,
     },
     jsonLimit: 5 * 1024 * 1024, // 5MB limit for JSON payloads
+    // Preserve the raw request body so webhook handlers (Slack, GitHub) can
+    // compute HMAC signatures over the exact bytes received on the wire.
+    includeUnparsed: true,
   })
 );
 api.use(coalesceBody());

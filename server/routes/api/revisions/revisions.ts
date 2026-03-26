@@ -122,42 +122,43 @@ router.post(
   }
 );
 
-router.post(
-  "revisions.diff",
-  auth(),
-  async (ctx: APIContext) => {
-    const { fromId, toId } = ctx.request.body as {
-      fromId?: string;
-      toId?: string;
-    };
-    const { user } = ctx.state.auth;
+router.post("revisions.diff", auth(), async (ctx: APIContext) => {
+  const { fromId, toId } = ctx.request.body as {
+    fromId?: string;
+    toId?: string;
+  };
+  const { user } = ctx.state.auth;
 
-    if (!fromId || !toId) {
-      throw ValidationError("Both fromId and toId are required");
-    }
-
-    // Verify the requesting user can access the source revision's document.
-    const fromRevision = await Revision.findByPk(fromId, {
-      rejectOnEmpty: true,
-    });
-    const document = await Document.findByPk(fromRevision.documentId, {
-      userId: user.id,
-    });
-    authorize(user, "listRevisions", document);
-
-    // Load the target revision for comparison. Both must exist.
-    const toRevision = await Revision.findByPk(toId, {
-      rejectOnEmpty: true,
-    });
-
-    ctx.body = {
-      data: {
-        from: await presentRevision(fromRevision),
-        to: await presentRevision(toRevision),
-      },
-    };
+  if (!fromId || !toId) {
+    throw ValidationError("Both fromId and toId are required");
   }
-);
+
+  // Verify the requesting user can access the source revision's document.
+  const fromRevision = await Revision.findByPk(fromId, {
+    rejectOnEmpty: true,
+  });
+  const document = await Document.findByPk(fromRevision.documentId, {
+    userId: user.id,
+  });
+  authorize(user, "listRevisions", document);
+
+  // Load the target revision for comparison. Both revisions must belong to
+  // the same document that was authorized above – never return content from
+  // an unauthorized revision just because the source revision was accessible.
+  const toRevision = await Revision.findByPk(toId, {
+    rejectOnEmpty: true,
+  });
+  if (toRevision.documentId !== fromRevision.documentId) {
+    throw ValidationError("Revisions must belong to the same document");
+  }
+
+  ctx.body = {
+    data: {
+      from: await presentRevision(fromRevision),
+      to: await presentRevision(toRevision),
+    },
+  };
+});
 
 router.post(
   "revisions.export",

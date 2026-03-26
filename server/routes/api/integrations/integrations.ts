@@ -3,12 +3,15 @@ import type { WhereOptions } from "sequelize";
 import { Op } from "sequelize";
 import { IntegrationType, UserRole } from "@shared/types";
 import auth from "@server/middlewares/authentication";
+import { rateLimiter } from "@server/middlewares/rateLimiter";
 import { transaction } from "@server/middlewares/transaction";
 import validate from "@server/middlewares/validate";
 import Integration from "@server/models/Integration";
 import { authorize } from "@server/policies";
 import { presentIntegration, presentPolicies } from "@server/presenters";
 import type { APIContext } from "@server/types";
+import { RateLimiterStrategy } from "@server/utils/RateLimiter";
+import fetch from "@server/utils/fetch";
 import pagination from "../middlewares/pagination";
 import * as T from "./schema";
 
@@ -172,7 +175,8 @@ router.post(
 
 router.post(
   "integrations.ping",
-  auth(),
+  rateLimiter(RateLimiterStrategy.TenPerMinute),
+  auth({ role: UserRole.Admin }),
   async (ctx: APIContext) => {
     const { url } = ctx.request.body as { url?: string };
 
@@ -194,20 +198,17 @@ router.post(
       return;
     }
 
-    // Block obvious loopback addresses to prevent misuse.
-    const blockedHosts = ["localhost", "127.0.0.1", "::1", "0.0.0.0"];
-    if (blockedHosts.includes(parsed.hostname)) {
-      ctx.body = { ok: false, error: "Host not allowed" };
-      return;
-    }
-
+    // Use the SSRF-guarded fetch wrapper which blocks private, loopback and
+    // link-local IP ranges at connection time via request-filtering-agent.
+    // This is immune to DNS rebinding and alternate IP encodings.
     try {
       const response = await fetch(url, {
         method: "HEAD",
-        signal: AbortSignal.timeout(4000),
+        redirect: "error",
+        timeout: 4000,
       });
       ctx.body = { ok: true, status: response.status };
-    } catch (err) {
+    } catch {
       ctx.body = { ok: false, error: "Unreachable" };
     }
   }

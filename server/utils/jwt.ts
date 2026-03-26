@@ -85,14 +85,10 @@ export async function getUserForJWT(
   }
 
   try {
-    // Read the algorithm declared in the token header so that we can be
-    // explicit about which algorithm is acceptable for this key type.
-    const rawHeader = token.split(".")[0];
-    const headerJson = Buffer.from(rawHeader, "base64url").toString("utf8");
-    const tokenHeader = JSON.parse(headerJson) as { alg?: string };
-    const declaredAlg = tokenHeader.alg ?? "HS256";
-
-    JWT.verify(token, user.jwtSecret, { algorithms: [declaredAlg as JWT.Algorithm] });
+    // The allowed algorithm list MUST be hardcoded server-side. Never derive
+    // it from the token header – doing so defeats the allowlist and enables
+    // algorithm-confusion attacks (e.g. alg:none).
+    JWT.verify(token, user.jwtSecret, { algorithms: ["HS256"] });
   } catch (_err) {
     throw AuthenticationError("Invalid token");
   }
@@ -129,7 +125,7 @@ export async function getUserForEmailSigninToken(
   });
 
   try {
-    JWT.verify(token, user.jwtSecret);
+    JWT.verify(token, user.jwtSecret, { algorithms: ["HS256"] });
   } catch (_err) {
     throw AuthenticationError("Invalid token");
   }
@@ -161,7 +157,7 @@ export async function getDetailsForEmailUpdateToken(
   });
 
   try {
-    JWT.verify(token, user.jwtSecret);
+    JWT.verify(token, user.jwtSecret, { algorithms: ["HS256"] });
   } catch (_err) {
     throw AuthenticationError("Invalid token");
   }

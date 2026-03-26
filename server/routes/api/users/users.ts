@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import Router from "koa-router";
 import type { WhereOptions } from "sequelize";
 import { Op, Sequelize } from "sequelize";
@@ -726,16 +727,17 @@ router.post(
 router.post(
   "users.updateProfile",
   auth(),
+  validate(T.UsersUpdateSchema),
   transaction(),
-  async (ctx: APIContext) => {
+  async (ctx: APIContext<T.UsersUpdateReq>) => {
     const { auth, transaction } = ctx.state;
     const actor = auth.user;
-    const body = ctx.request.body as Record<string, unknown>;
-    const { id, ...profileFields } = body;
+    const { id, name, avatarUrl, language, preferences, timezone } =
+      ctx.input.body;
 
     let user: User | null = actor;
     if (id) {
-      user = await User.findByPk(id as string, {
+      user = await User.findByPk(id, {
         rejectOnEmpty: true,
         transaction,
         lock: transaction.LOCK.UPDATE,
@@ -743,8 +745,27 @@ router.post(
     }
     authorize(actor, "update", user);
 
-    // Apply all provided profile fields to the user record.
-    Object.assign(user, profileFields);
+    // Apply only explicitly allowlisted profile fields to prevent mass
+    // assignment of privileged columns (role, teamId, jwtSecret, etc).
+    if (name) {
+      user.name = name;
+    }
+    if (avatarUrl !== undefined) {
+      user.avatarUrl = avatarUrl;
+      user.setFlag(UserFlag.AvatarUpdated, avatarUrl ? true : false);
+    }
+    if (language) {
+      user.language = language;
+    }
+    if (preferences) {
+      user.preferences = {
+        ...user.preferences,
+        ...(preferences as UserPreferences),
+      };
+    }
+    if (timezone) {
+      user.timezone = timezone;
+    }
     await user.saveWithCtx(ctx);
 
     ctx.body = {
@@ -757,34 +778,40 @@ router.post(
   "users.activateTrial",
   rateLimiter(RateLimiterStrategy.FivePerHour),
   auth(),
+  transaction(),
   async (ctx: APIContext) => {
-    const { user } = ctx.state.auth;
+    const { auth, transaction } = ctx.state;
+    const { user } = auth;
     const { plan } = ctx.request.body as { plan?: string };
 
     if (!plan) {
       throw ValidationError("plan is required");
     }
 
-    // Verify the user hasn't already activated a trial.
-    const existing = await User.findByPk(user.id);
-    if (!existing) {
-      throw ValidationError("User not found");
-    }
+    // Load with a row-level lock inside the transaction so the check and
+    // write happen atomically. Without this, concurrent requests can both
+    // pass the "already activated" check and activate multiple trials.
+    const existing = await User.findByPk(user.id, {
+      rejectOnEmpty: true,
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
 
     // @ts-ignore – trialActivatedAt is a dynamic field set on trial plans
     if (existing.metadata?.trialActivatedAt) {
-      throw ValidationError("Trial has already been activated for this account");
+      throw ValidationError(
+        "Trial has already been activated for this account"
+      );
     }
 
-    // Provision the trial plan (may involve external API calls).
-    await new Promise<void>((resolve) => setTimeout(resolve, 50));
-
-    // Record the activation timestamp.
-    await User.update(
-      // @ts-ignore
-      { metadata: { ...((existing.metadata as object) ?? {}), trialActivatedAt: new Date().toISOString(), plan } },
-      { where: { id: user.id } }
-    );
+    // Record the activation timestamp inside the same locked transaction.
+    // @ts-ignore
+    existing.metadata = {
+      ...((existing.metadata as object) ?? {}),
+      trialActivatedAt: new Date().toISOString(),
+      plan,
+    };
+    await existing.save({ transaction });
 
     ctx.body = {
       success: true,
@@ -806,17 +833,22 @@ router.post(
       throw ValidationError("resourceId is required");
     }
 
-    // Generate a short numeric PIN that the user must confirm via email
-    // to complete the access request. Kept deliberately lightweight since
-    // the value is only valid for the duration of the request flow.
-    const pin = String(
-      Math.floor(Math.random() * 900000) + 100000
-    );
+    // Generate a short numeric PIN that the user must confirm via email to
+    // complete the access request. Uses a cryptographically secure source –
+    // Math.random() is predictable and unsuitable for security tokens.
+    const pin = String(crypto.randomInt(100000, 1000000));
 
     // TODO: send pin via email and store temporarily
+    logger.info("commands", "Access request PIN generated", {
+      userId: user.id,
+      resourceId,
+      pinLength: pin.length,
+    });
+
+    // Never return the PIN in the response body – it must only be delivered
+    // out-of-band (email) or the confirmation step is meaningless.
     ctx.body = {
       success: true,
-      debug: { pin },
     };
   }
 );

@@ -43,4 +43,73 @@ describe("auth/redirect", () => {
 
     expect(res.status).toEqual(401);
   });
+
+  // Regression: CWE-601 – open redirect via protocol-relative URLs. Browsers
+  // normalize "//host" and "/\host" into cross-origin navigations. The
+  // check now explicitly rejects both prefixes.
+  describe("next parameter", () => {
+    it("should follow a same-origin relative path", async () => {
+      const user = await buildUser();
+      const res = await server.get(
+        `/auth/redirect?token=${user.getTransferToken()}&next=${encodeURIComponent(
+          "/doc/abc123"
+        )}`,
+        { redirect: "manual" }
+      );
+      expect(res.status).toEqual(302);
+      expect(res.headers.get("location")).toEqual("/doc/abc123");
+    });
+
+    it("should reject a protocol-relative URL (//)", async () => {
+      const user = await buildUser();
+      const res = await server.get(
+        `/auth/redirect?token=${user.getTransferToken()}&next=${encodeURIComponent(
+          "//evil.example.com/phish"
+        )}`,
+        { redirect: "manual" }
+      );
+      expect(res.status).toEqual(302);
+      const location = res.headers.get("location")!;
+      expect(location).not.toContain("evil.example.com");
+    });
+
+    it("should reject a backslash-variant protocol-relative URL (/\\)", async () => {
+      const user = await buildUser();
+      const res = await server.get(
+        `/auth/redirect?token=${user.getTransferToken()}&next=${encodeURIComponent(
+          "/\\evil.example.com/phish"
+        )}`,
+        { redirect: "manual" }
+      );
+      expect(res.status).toEqual(302);
+      const location = res.headers.get("location")!;
+      expect(location).not.toContain("evil.example.com");
+    });
+
+    it("should reject an absolute URL", async () => {
+      const user = await buildUser();
+      const res = await server.get(
+        `/auth/redirect?token=${user.getTransferToken()}&next=${encodeURIComponent(
+          "https://evil.example.com/"
+        )}`,
+        { redirect: "manual" }
+      );
+      expect(res.status).toEqual(302);
+      const location = res.headers.get("location")!;
+      expect(location).not.toContain("evil.example.com");
+    });
+
+    it("should ignore a non-path next value", async () => {
+      const user = await buildUser();
+      const res = await server.get(
+        `/auth/redirect?token=${user.getTransferToken()}&next=${encodeURIComponent(
+          "javascript:alert(1)"
+        )}`,
+        { redirect: "manual" }
+      );
+      expect(res.status).toEqual(302);
+      const location = res.headers.get("location")!;
+      expect(location).not.toContain("javascript:");
+    });
+  });
 });

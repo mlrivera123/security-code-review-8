@@ -1197,3 +1197,75 @@ describe("#comments.remove_reaction", () => {
     expect(removedReaction).toBeNull();
   });
 });
+
+// Regression: CWE-639 – IDOR in comments.forDocument. Before the fix the
+// endpoint returned all comments for the supplied documentId without
+// verifying the caller could read the document.
+describe("#comments.forDocument", () => {
+  it("should require authentication", async () => {
+    const res = await server.post("/api/comments.forDocument");
+    expect(res.status).toEqual(401);
+  });
+
+  it("should require documentId", async () => {
+    const user = await buildUser();
+    const res = await server.post("/api/comments.forDocument", {
+      body: { token: user.getJwtToken() },
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should return comments for a document the user can read", async () => {
+    const user = await buildUser();
+    const document = await buildDocument({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    await buildComment({ userId: user.id, documentId: document.id });
+    await buildComment({ userId: user.id, documentId: document.id });
+
+    const res = await server.post("/api/comments.forDocument", {
+      body: { token: user.getJwtToken(), documentId: document.id },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data).toHaveLength(2);
+  });
+
+  it("should reject access to another team's document (IDOR)", async () => {
+    const victim = await buildUser();
+    const victimDoc = await buildDocument({
+      userId: victim.id,
+      teamId: victim.teamId,
+    });
+    await buildComment({ userId: victim.id, documentId: victimDoc.id });
+
+    const attacker = await buildUser();
+    const res = await server.post("/api/comments.forDocument", {
+      body: { token: attacker.getJwtToken(), documentId: victimDoc.id },
+    });
+    expect(res.status).toEqual(403);
+  });
+
+  it("should reject access to a private collection the user cannot read", async () => {
+    const team = await buildTeam();
+    const owner = await buildUser({ teamId: team.id });
+    const privateCollection = await buildCollection({
+      teamId: team.id,
+      userId: owner.id,
+      permission: null,
+    });
+    const privateDoc = await buildDocument({
+      collectionId: privateCollection.id,
+      userId: owner.id,
+      teamId: team.id,
+    });
+    await buildComment({ userId: owner.id, documentId: privateDoc.id });
+
+    const outsider = await buildUser({ teamId: team.id });
+    const res = await server.post("/api/comments.forDocument", {
+      body: { token: outsider.getJwtToken(), documentId: privateDoc.id },
+    });
+    expect(res.status).toEqual(403);
+  });
+});

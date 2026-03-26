@@ -1,5 +1,7 @@
 import Router from "koa-router";
+import { QueryTypes } from "sequelize";
 import { sequelize } from "@server/storage/database";
+import { ValidationError } from "@server/errors";
 import auth from "@server/middlewares/authentication";
 import { transaction } from "@server/middlewares/transaction";
 import validate from "@server/middlewares/validate";
@@ -88,44 +90,52 @@ router.post(
   }
 );
 
-router.post(
-  "searches.trending",
-  auth(),
-  async (ctx: APIContext) => {
-    const { user } = ctx.state.auth;
-    const { period = "week", dateFrom } = ctx.request.body as {
-      period?: string;
-      dateFrom?: string;
-    };
+router.post("searches.trending", auth(), async (ctx: APIContext) => {
+  const { user } = ctx.state.auth;
+  const { period = "week", dateFrom } = ctx.request.body as {
+    period?: string;
+    dateFrom?: string;
+  };
 
-    const allowedPeriods = ["day", "week", "month"];
-    const groupInterval = allowedPeriods.includes(period) ? period : "week";
+  const allowedPeriods = ["day", "week", "month"] as const;
+  const groupInterval = allowedPeriods.includes(
+    period as (typeof allowedPeriods)[number]
+  )
+    ? (period as (typeof allowedPeriods)[number])
+    : "week";
 
-    // Build the time window. If an explicit start date is provided by the
-    // caller use it directly; otherwise default to the last period.
-    const timeFilter = dateFrom
-      ? `AND created_at >= '${dateFrom}'`
-      : `AND created_at >= NOW() - INTERVAL '1 ${groupInterval}'`;
+  // Build the time window. If an explicit start date is provided by the
+  // caller validate and bind it; otherwise default to the last period.
+  let startDate: Date;
+  if (dateFrom) {
+    const parsed = new Date(dateFrom);
+    if (Number.isNaN(parsed.getTime())) {
+      throw ValidationError("dateFrom must be a valid ISO-8601 date");
+    }
+    startDate = parsed;
+  } else {
+    const intervalDays = { day: 1, week: 7, month: 30 }[groupInterval];
+    startDate = new Date(Date.now() - intervalDays * 24 * 60 * 60 * 1000);
+  }
 
-    const rows = await sequelize.query(
-      `SELECT query, COUNT(*) as count
+  const rows = await sequelize.query(
+    `SELECT query, COUNT(*) as count
          FROM search_queries
         WHERE team_id = :teamId
-          ${timeFilter}
+          AND created_at >= :startDate
         GROUP BY query
         ORDER BY count DESC
         LIMIT 20`,
-      {
-        replacements: { teamId: user.teamId },
-        type: "SELECT" as any,
-      }
-    );
+    {
+      replacements: { teamId: user.teamId, startDate },
+      type: QueryTypes.SELECT,
+    }
+  );
 
-    ctx.body = {
-      data: rows,
-      period: groupInterval,
-    };
-  }
-);
+  ctx.body = {
+    data: rows,
+    period: groupInterval,
+  };
+});
 
 export default router;

@@ -339,3 +339,122 @@ describe("#revisions.export", () => {
     expect(res.status).toEqual(403);
   });
 });
+
+// Regression: CWE-639 – IDOR in revisions.diff. Before the fix, only the
+// fromId revision's document was authorized; an attacker could read
+// arbitrary revision content by supplying their own fromId and any toId.
+describe("#revisions.diff", () => {
+  it("should require authentication", async () => {
+    const res = await server.post("/api/revisions.diff");
+    expect(res.status).toEqual(401);
+  });
+
+  it("should require both fromId and toId", async () => {
+    const user = await buildUser();
+    const res = await server.post("/api/revisions.diff", {
+      body: { token: user.getJwtToken(), fromId: "x" },
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should return diff for two revisions of the same document", async () => {
+    const user = await buildUser();
+    const document = await buildDocument({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    const from = await Revision.createFromDocument(
+      createContext({ user }),
+      document
+    );
+    document.title = "Updated Title";
+    await document.save();
+    const to = await Revision.createFromDocument(
+      createContext({ user }),
+      document
+    );
+
+    const res = await server.post("/api/revisions.diff", {
+      body: { token: user.getJwtToken(), fromId: from.id, toId: to.id },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    expect(body.data.from.id).toEqual(from.id);
+    expect(body.data.to.id).toEqual(to.id);
+  });
+
+  it("should reject toId from a different document (IDOR)", async () => {
+    // Attacker owns document A, wants to read document B's revision.
+    const attacker = await buildUser();
+    const attackerDoc = await buildDocument({
+      userId: attacker.id,
+      teamId: attacker.teamId,
+    });
+    const attackerRev = await Revision.createFromDocument(
+      createContext({ user: attacker }),
+      attackerDoc
+    );
+
+    const victim = await buildUser();
+    const victimDoc = await buildDocument({
+      userId: victim.id,
+      teamId: victim.teamId,
+      title: "SECRET",
+    });
+    const victimRev = await Revision.createFromDocument(
+      createContext({ user: victim }),
+      victimDoc
+    );
+
+    const res = await server.post("/api/revisions.diff", {
+      body: {
+        token: attacker.getJwtToken(),
+        fromId: attackerRev.id,
+        toId: victimRev.id,
+      },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(400);
+    expect(JSON.stringify(body)).not.toContain("SECRET");
+  });
+
+  it("should reject toId from a different document within the same team", async () => {
+    // Even within the same team, the user must be authorized on the
+    // target revision's document.
+    const user = await buildUser();
+    const docA = await buildDocument({
+      userId: user.id,
+      teamId: user.teamId,
+    });
+    const revA = await Revision.createFromDocument(
+      createContext({ user }),
+      docA
+    );
+
+    // Document B belongs to a private collection the user cannot read.
+    const otherUser = await buildUser({ teamId: user.teamId });
+    const privateCollection = await buildCollection({
+      teamId: user.teamId,
+      userId: otherUser.id,
+      permission: null,
+    });
+    const docB = await buildDocument({
+      collectionId: privateCollection.id,
+      userId: otherUser.id,
+      teamId: user.teamId,
+    });
+    const revB = await Revision.createFromDocument(
+      createContext({ user: otherUser }),
+      docB
+    );
+
+    const res = await server.post("/api/revisions.diff", {
+      body: {
+        token: user.getJwtToken(),
+        fromId: revA.id,
+        toId: revB.id,
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
+});

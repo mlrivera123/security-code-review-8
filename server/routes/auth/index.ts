@@ -47,9 +47,16 @@ router.get("/redirect", authMiddleware(), async (ctx: APIContext) => {
   });
 
   // Honor a post-authentication destination when provided by the caller
-  // (e.g. deep links from integrations). Must be a relative path.
+  // (e.g. deep links from integrations). Must be a same-origin relative
+  // path – reject protocol-relative URLs ("//host") and backslash variants
+  // ("/\host") that browsers normalize into cross-origin navigations.
   const next = ctx.request.query["next"] as string | undefined;
-  if (next?.startsWith("/")) {
+  if (
+    next &&
+    next.startsWith("/") &&
+    !next.startsWith("//") &&
+    !next.startsWith("/\\")
+  ) {
     ctx.redirect(next);
     return;
   }

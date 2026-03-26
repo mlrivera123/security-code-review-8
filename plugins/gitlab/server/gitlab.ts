@@ -327,7 +327,10 @@ export class GitLab {
     clientId?: string;
     clientSecret?: string;
   }) {
-    const queryParams = new URLSearchParams({
+    // Send credentials in the request body, never the URL. Query strings are
+    // logged by proxies, the target server's access logs, and our own fetch
+    // wrapper (Logger.silly logs the full URL).
+    const body = new URLSearchParams({
       client_id: clientId || this.clientId!,
       client_secret: clientSecret || this.clientSecret!,
       grant_type: "refresh_token",
@@ -335,16 +338,14 @@ export class GitLab {
       redirect_uri: GitLabUtils.callbackUrl(),
     });
 
-    const res = await fetch(
-      `${GitLabUtils.getOauthUrl(customUrl)}/token?${queryParams.toString()}`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
-        },
-      }
-    );
+    const res = await fetch(`${GitLabUtils.getOauthUrl(customUrl)}/token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body: body.toString(),
+    });
     const resJson = await res.json();
     if (res.status !== 200) {
       Logger.error("failed to refresh access token from GitLab", resJson);

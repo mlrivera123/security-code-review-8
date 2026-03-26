@@ -442,3 +442,70 @@ describe("#files.get", () => {
     );
   });
 });
+
+// Regression: CWE-113 – HTTP header injection via filename. The
+// Content-Disposition header is now built with the content-disposition
+// library which correctly encodes quotes and CRLF characters, and the key
+// parameter is validated with ValidateKey.
+describe("#files.download", () => {
+  it("should reject a key containing path traversal", async () => {
+    const user = await buildUser();
+    const res = await server.get(
+      `/api/files.download?key=${encodeURIComponent(
+        "../../etc/passwd"
+      )}&token=${user.getJwtToken()}`
+    );
+    expect(res.status).toEqual(400);
+  });
+
+  it("should reject a missing key", async () => {
+    const user = await buildUser();
+    const res = await server.get(
+      `/api/files.download?token=${user.getJwtToken()}`
+    );
+    expect(res.status).toEqual(400);
+  });
+
+  it("should not allow CRLF injection via filename parameter", async () => {
+    const user = await buildUser();
+    const fileName = "images.docx";
+    const attachment = await buildAttachment(
+      {
+        teamId: user.teamId,
+        userId: user.id,
+        contentType:
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      },
+      fileName
+    );
+
+    ensureDirSync(
+      path.dirname(path.join(env.FILE_STORAGE_LOCAL_ROOT_DIR, attachment.key))
+    );
+    copyFileSync(
+      path.resolve(__dirname, "..", "test", "fixtures", fileName),
+      path.join(env.FILE_STORAGE_LOCAL_ROOT_DIR, attachment.key)
+    );
+
+    // Attempt to inject a Set-Cookie header via CRLF in the filename.
+    const malicious = `doc.docx"\r\nSet-Cookie: pwned=1\r\nX-Evil: "yes`;
+    const res = await server.get(
+      `/api/files.download?key=${encodeURIComponent(
+        attachment.key
+      )}&filename=${encodeURIComponent(malicious)}&token=${user.getJwtToken()}`
+    );
+
+    // The injected headers must not reach the client.
+    expect(res.headers.get("Set-Cookie")).not.toContain("pwned");
+    expect(res.headers.get("X-Evil")).toBeNull();
+
+    if (res.status === 200) {
+      const cd = res.headers.get("Content-Disposition")!;
+      // The library percent-encodes control characters; raw CRLF must
+      // never appear in the header value.
+      expect(cd).not.toContain("\r");
+      expect(cd).not.toContain("\n");
+      expect(cd).toContain("attachment");
+    }
+  });
+});

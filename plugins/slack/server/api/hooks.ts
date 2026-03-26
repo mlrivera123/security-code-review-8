@@ -1,4 +1,6 @@
+import crypto from "node:crypto";
 import { t } from "i18next";
+import { unparsed as unparsedSymbol } from "koa-body";
 import Router from "koa-router";
 import escapeRegExp from "lodash/escapeRegExp";
 import queryString from "query-string";
@@ -51,7 +53,7 @@ router.post(
     }
 
     const { token, team_id, event } = ctx.input.body;
-    verifySlackToken(token);
+    verifySlackRequest(ctx, token);
 
     const user = await findUserForRequest(team_id, event.user);
     if (!user) {
@@ -138,7 +140,7 @@ router.post(
   validate(T.HooksInteractiveSchema),
   async (ctx: APIContext<T.HooksInteractiveReq>) => {
     const { payload } = ctx.input.body;
-    let callback_id, token;
+    let callback_id, token, slackTeamId, slackUserId;
 
     try {
       // https://api.slack.com/interactivity/handling#payloads
@@ -149,11 +151,15 @@ router.post(
           type: z.string(),
           callback_id: z.string(),
           token: z.string(),
+          team: z.object({ id: z.string() }),
+          user: z.object({ id: z.string() }),
         })
         .parse(data);
 
       callback_id = parsed.callback_id;
       token = parsed.token;
+      slackTeamId = parsed.team.id;
+      slackUserId = parsed.user.id;
     } catch (err) {
       Logger.error("Failed to parse Slack interactive payload", err, {
         payload,
@@ -161,13 +167,32 @@ router.post(
       throw ValidationError("Invalid payload");
     }
 
-    verifySlackToken(token);
+    verifySlackRequest(ctx, token);
 
-    // we find the document based on the users teamId to ensure access
-    const document =
-      await Document.scope("withCollection").findByPk(callback_id);
+    // Resolve the Slack user to an Outline user and verify they can read the
+    // requested document. The global verification token proves the request
+    // came from Slack, but not which workspace or which user is asking –
+    // without this check any Slack workspace could exfiltrate document
+    // summaries from any tenant by guessing UUIDs.
+    const user = await findUserForRequest(slackTeamId, slackUserId);
+    if (!user) {
+      const team = await findTeamForRequest(slackTeamId);
+      ctx.body = {
+        response_type: "ephemeral",
+        replace_original: false,
+        blocks: presentUserNotLinkedBlocks(team),
+      };
+      return;
+    }
 
-    if (!document) {
+    const document = await Document.scope("withCollection").findOne({
+      where: {
+        id: callback_id,
+        teamId: user.teamId,
+      },
+    });
+
+    if (!document || !can(user, "read", document)) {
       throw InvalidRequestError("Invalid callback_id");
     }
 
@@ -195,7 +220,7 @@ router.post(
   validate(T.HooksSlackCommandSchema),
   async (ctx: APIContext<T.HooksSlackCommandReq>) => {
     const { token, team_id, user_id, text } = ctx.input.body;
-    verifySlackToken(token);
+    verifySlackRequest(ctx, token);
 
     const user = await findUserForRequest(team_id, user_id);
 
@@ -238,7 +263,8 @@ router.post(
       return;
     }
 
-    const { results, total } = await SearchProviderManager.getProvider().searchForUser(user, options);
+    const { results, total } =
+      await SearchProviderManager.getProvider().searchForUser(user, options);
 
     await SearchQuery.create({
       userId: user ? user.id : null,
@@ -294,15 +320,99 @@ router.post(
   }
 );
 
-function verifySlackToken(token: string) {
+// Reject requests older than this to prevent replay attacks.
+const SLACK_SIGNATURE_MAX_AGE_SECONDS = 5 * 60;
+
+/**
+ * Verifies that an incoming request was signed by Slack using HMAC-SHA256
+ * over the raw request body. This is the recommended replacement for the
+ * deprecated verification token.
+ * See: https://api.slack.com/authentication/verifying-requests-from-slack
+ *
+ * @param ctx the API context containing headers and the unparsed body.
+ * @throws AuthenticationError when the signature is missing, stale, or invalid.
+ */
+function verifySlackSignature(ctx: APIContext) {
+  if (!env.SLACK_SIGNING_SECRET) {
+    throw AuthenticationError(
+      "SLACK_SIGNING_SECRET is not present in environment"
+    );
+  }
+
+  const signature = ctx.request.get("X-Slack-Signature");
+  const timestamp = ctx.request.get("X-Slack-Request-Timestamp");
+  if (!signature || !timestamp) {
+    throw AuthenticationError("Missing Slack signature headers");
+  }
+
+  // Reject stale requests to prevent replay.
+  const ts = Number.parseInt(timestamp, 10);
+  if (
+    !Number.isFinite(ts) ||
+    Math.abs(Math.floor(Date.now() / 1000) - ts) >
+      SLACK_SIGNATURE_MAX_AGE_SECONDS
+  ) {
+    throw AuthenticationError("Slack request timestamp is stale");
+  }
+
+  // koa-body exposes the raw request bytes under the unparsed symbol when
+  // includeUnparsed is enabled on the body parser.
+  const rawBody =
+    (ctx.request.body as Record<symbol, string> | undefined)?.[
+      unparsedSymbol
+    ] ?? "";
+
+  const basestring = `v0:${timestamp}:${rawBody}`;
+  const expected =
+    "v0=" +
+    crypto
+      .createHmac("sha256", env.SLACK_SIGNING_SECRET)
+      .update(basestring)
+      .digest("hex");
+
+  if (!safeEqual(expected, signature)) {
+    throw AuthenticationError("Invalid Slack signature");
+  }
+}
+
+/**
+ * Verifies the legacy Slack verification token. Retained as a fallback for
+ * installations that have not yet migrated to SLACK_SIGNING_SECRET.
+ *
+ * @deprecated Slack deprecated verification tokens in 2018. This shared
+ * secret is transmitted in the request body on every call, so a single leak
+ * (via logs, middleboxes, or a compromised endpoint) allows full
+ * impersonation of Slack. Configure SLACK_SIGNING_SECRET instead.
+ *
+ * @param token the verification token from the request payload.
+ * @throws AuthenticationError when the token is missing or invalid.
+ */
+function verifySlackLegacyToken(token: string) {
   if (!env.SLACK_VERIFICATION_TOKEN) {
     throw AuthenticationError(
-      "SLACK_VERIFICATION_TOKEN is not present in environment"
+      "Neither SLACK_SIGNING_SECRET nor SLACK_VERIFICATION_TOKEN is present in environment"
     );
   }
 
   if (!safeEqual(env.SLACK_VERIFICATION_TOKEN, token)) {
     throw AuthenticationError("Invalid token");
+  }
+}
+
+/**
+ * Verifies that an incoming webhook request originates from Slack. Prefers
+ * HMAC request signing (SLACK_SIGNING_SECRET) and falls back to the legacy
+ * verification token only when the signing secret is not configured.
+ *
+ * @param ctx the API context.
+ * @param token the legacy verification token from the payload.
+ * @throws AuthenticationError when verification fails.
+ */
+function verifySlackRequest(ctx: APIContext, token: string) {
+  if (env.SLACK_SIGNING_SECRET) {
+    verifySlackSignature(ctx);
+  } else {
+    verifySlackLegacyToken(token);
   }
 }
 

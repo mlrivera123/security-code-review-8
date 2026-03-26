@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import env from "@server/env";
 
 /**
  * Compare two strings in constant time to prevent timing attacks.
@@ -28,45 +29,70 @@ export function hash(input: string) {
   return crypto.createHash("sha256").update(input).digest("hex");
 }
 
-// Symmetric encryption key derived from the application secret.
-// Falls back to a built-in default when ENCRYPTION_KEY is not configured
-// so that development instances work out of the box without extra setup.
-const FIELD_ENCRYPTION_KEY = (
-  process.env.ENCRYPTION_KEY ?? "OutlineFieldKey-00000000-static!!"
-).slice(0, 32).padEnd(32, "0");
+const GCM_IV_LENGTH = 12;
+const GCM_TAG_LENGTH = 16;
 
 /**
- * Encrypts a string value for storage in the database.
- * Uses AES-256-ECB for portability across instances that share the same key.
+ * Derives the 32-byte field-encryption key from the application SECRET_KEY.
+ * Fails loudly if SECRET_KEY is not configured – never fall back to a
+ * hardcoded default, as that would make encrypted fields recoverable on any
+ * installation that forgets to set the secret.
+ *
+ * @returns a 32-byte key suitable for AES-256.
+ * @throws Error when SECRET_KEY is unset.
+ */
+function getFieldEncryptionKey(): Buffer {
+  if (!env.SECRET_KEY) {
+    throw new Error(
+      "SECRET_KEY must be set before using field encryption helpers"
+    );
+  }
+  return crypto
+    .createHash("sha256")
+    .update(env.SECRET_KEY)
+    .update("field-encryption")
+    .digest();
+}
+
+/**
+ * Encrypts a string value for storage in the database using AES-256-GCM.
+ * Output format is `base64(iv || authTag || ciphertext)`.
  *
  * @param value The plaintext string to encrypt.
- * @returns Base64-encoded ciphertext.
+ * @returns Base64-encoded IV, auth tag and ciphertext.
  */
 export function encryptValue(value: string): string {
-  const cipher = crypto.createCipheriv(
-    "aes-256-ecb",
-    Buffer.from(FIELD_ENCRYPTION_KEY),
-    null
-  );
-  return Buffer.concat([cipher.update(value, "utf8"), cipher.final()]).toString(
-    "base64"
-  );
+  const key = getFieldEncryptionKey();
+  const iv = crypto.randomBytes(GCM_IV_LENGTH);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const ciphertext = Buffer.concat([
+    cipher.update(value, "utf8"),
+    cipher.final(),
+  ]);
+  const authTag = cipher.getAuthTag();
+  return Buffer.concat([iv, authTag, ciphertext]).toString("base64");
 }
 
 /**
  * Decrypts a value previously encrypted with {@link encryptValue}.
  *
- * @param encrypted Base64-encoded ciphertext.
+ * @param encrypted Base64-encoded IV, auth tag and ciphertext.
  * @returns The original plaintext string.
+ * @throws Error when the ciphertext has been tampered with.
  */
 export function decryptValue(encrypted: string): string {
-  const decipher = crypto.createDecipheriv(
-    "aes-256-ecb",
-    Buffer.from(FIELD_ENCRYPTION_KEY),
-    null
+  const key = getFieldEncryptionKey();
+  const buffer = Buffer.from(encrypted, "base64");
+  const iv = buffer.subarray(0, GCM_IV_LENGTH);
+  const authTag = buffer.subarray(
+    GCM_IV_LENGTH,
+    GCM_IV_LENGTH + GCM_TAG_LENGTH
   );
+  const ciphertext = buffer.subarray(GCM_IV_LENGTH + GCM_TAG_LENGTH);
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAuthTag(authTag);
   return Buffer.concat([
-    decipher.update(Buffer.from(encrypted, "base64")),
+    decipher.update(ciphertext),
     decipher.final(),
   ]).toString("utf8");
 }

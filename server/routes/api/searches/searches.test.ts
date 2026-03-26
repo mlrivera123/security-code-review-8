@@ -177,3 +177,70 @@ describe("#searches.delete", () => {
     expect(searchQueries).toHaveLength(0);
   });
 });
+
+// Regression: CWE-89 – SQL injection via dateFrom. The caller-supplied
+// start date was previously interpolated directly into the raw SQL; it is
+// now validated as ISO-8601 and bound via replacements.
+describe("#searches.trending", () => {
+  it("should require authentication", async () => {
+    const res = await server.post("/api/searches.trending");
+    expect(res.status).toEqual(401);
+  });
+
+  it("should accept a valid ISO-8601 dateFrom", async () => {
+    const user = await buildUser();
+    await buildSearchQuery({ userId: user.id, teamId: user.teamId });
+    const res = await server.post("/api/searches.trending", {
+      body: {
+        token: user.getJwtToken(),
+        dateFrom: "2020-01-01T00:00:00.000Z",
+      },
+    });
+    expect(res.status).toEqual(200);
+  });
+
+  it("should reject a malformed dateFrom", async () => {
+    const user = await buildUser();
+    const res = await server.post("/api/searches.trending", {
+      body: {
+        token: user.getJwtToken(),
+        dateFrom: "not-a-date",
+      },
+    });
+    expect(res.status).toEqual(400);
+  });
+
+  it("should safely handle SQL metacharacters in dateFrom", async () => {
+    const user = await buildUser();
+    // Classic injection payload that would break out of a string literal
+    // and union-select from another table. With parameterized replacements
+    // this is rejected during date parsing, never reaching the database.
+    const res = await server.post("/api/searches.trending", {
+      body: {
+        token: user.getJwtToken(),
+        dateFrom: "2020-01-01'; DROP TABLE search_queries; SELECT '2020-01-01",
+      },
+    });
+    expect(res.status).toEqual(400);
+
+    // Verify the table still exists and our data is intact.
+    const count = await SearchQuery.count({
+      where: { teamId: user.teamId },
+    });
+    expect(count).toBeGreaterThanOrEqual(0);
+  });
+
+  it("should default the period when given an invalid value", async () => {
+    const user = await buildUser();
+    const res = await server.post("/api/searches.trending", {
+      body: {
+        token: user.getJwtToken(),
+        period: "year'; --",
+      },
+    });
+    const body = await res.json();
+    expect(res.status).toEqual(200);
+    // Invalid period silently falls back to "week" – never interpolated.
+    expect(body.period).toEqual("week");
+  });
+});

@@ -271,6 +271,9 @@ export function IsDatabaseUrl(
  * Validates that a webhook endpoint URL is well-formed and uses an acceptable
  * scheme. Rejects non-HTTP(S) protocols and bare IP addresses.
  *
+ * Uses the built-in URL parser rather than a regex to avoid catastrophic
+ * backtracking (ReDoS) on pathological inputs.
+ *
  * @param url the webhook URL to validate.
  * @returns true if the URL is a valid webhook target, false otherwise.
  */
@@ -279,17 +282,40 @@ export function isValidWebhookUrl(url: string): boolean {
     return false;
   }
 
-  // Must start with http:// or https://
-  if (!/^https?:\/\//i.test(url)) {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
     return false;
   }
 
-  // Full URL pattern: scheme://[user:pass@]host[:port][/path][?query][#frag]
-  // Validates hostname, optional port, and optional path/query segments.
-  const webhookUrlPattern =
-    /^https?:\/\/([a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}(:[0-9]{1,5})?(\/[a-zA-Z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*)*(\/[a-zA-Z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*)*(\?[a-zA-Z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*)?$/;
+  // Must use HTTP(S).
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return false;
+  }
 
-  return webhookUrlPattern.test(url);
+  // Reject embedded credentials.
+  if (parsed.username || parsed.password) {
+    return false;
+  }
+
+  // Hostname must be a DNS name with a TLD, not a bare IP literal or
+  // single-label name. Each label must start and end with an alphanumeric.
+  const hostnamePattern =
+    /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/;
+  if (!hostnamePattern.test(parsed.hostname)) {
+    return false;
+  }
+
+  // Port, if present, must be in the valid range.
+  if (parsed.port) {
+    const port = Number(parsed.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 /**

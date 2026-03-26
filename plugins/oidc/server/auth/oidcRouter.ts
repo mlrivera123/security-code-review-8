@@ -25,6 +25,7 @@ import {
 } from "@server/utils/passport";
 import config from "../../plugin.json";
 import env from "../env";
+import { verifyIdToken } from "../idTokenVerifier";
 import { OIDCStrategy } from "./OIDCStrategy";
 import { createContext } from "@server/context";
 
@@ -32,6 +33,8 @@ export interface OIDCEndpoints {
   authorizationURL: string;
   tokenURL: string;
   userInfoURL: string;
+  jwksURL?: string;
+  issuer?: string;
   logoutURL?: string;
   pkce?: boolean;
 }
@@ -91,29 +94,52 @@ export function createOIDCRouter(
             accessToken
           );
 
-          // Some providers, namely ADFS, don't provide anything more than the `sub` claim in the userinfo endpoint
-          // So, we'll decode the params.id_token and see if that contains what we need.
-          const token = (() => {
+          // Some providers, namely ADFS, don't provide anything more than the
+          // `sub` claim in the userinfo endpoint, so we fall back to the
+          // id_token. When a JWKS endpoint is available the id_token is
+          // cryptographically verified (signature, issuer, audience, expiry)
+          // and its claims are safe to trust. Without JWKS, id_token claims
+          // are NOT trusted for identity and we require userinfo to supply
+          // email and sub.
+          interface IdTokenClaims {
+            email?: string;
+            preferred_username?: string;
+            sub?: string;
+          }
+          let token: IdTokenClaims = {};
+          let idTokenVerified = false;
+
+          if (params.id_token && endpoints.jwksURL && endpoints.issuer) {
+            try {
+              token = (await verifyIdToken(
+                params.id_token,
+                endpoints.jwksURL,
+                endpoints.issuer,
+                env.OIDC_CLIENT_ID!
+              )) as IdTokenClaims;
+              idTokenVerified = true;
+            } catch (err) {
+              Logger.warn("id_token JWKS verification failed", {
+                error: String(err),
+              });
+            }
+          } else if (params.id_token) {
+            // No JWKS configured – decode for display fields only, never
+            // trust for identity.
             try {
               const decoded = JWT.decode(params.id_token);
-
-              if (!decoded || typeof decoded !== "object") {
-                Logger.warn("Decoded id_token is not a valid object");
-                return {};
+              if (decoded && typeof decoded === "object") {
+                token = decoded as IdTokenClaims;
               }
-
-              return decoded as {
-                email?: string;
-                preferred_username?: string;
-                sub?: string;
-              };
             } catch (err) {
               Logger.error("id_token decode threw error: ", err);
-              return {};
             }
-          })();
+          }
 
-          const email = profile.email ?? token.email ?? null;
+          // email: prefer userinfo (always authenticated via access token);
+          // fall back to id_token only when its signature has been verified.
+          const email =
+            profile.email ?? (idTokenVerified ? token.email : null) ?? null;
 
           if (!email) {
             throw AuthenticationError(
@@ -163,7 +189,11 @@ export function createOIDCRouter(
             get(profile, env.OIDC_USERNAME_CLAIM) ??
             get(token, env.OIDC_USERNAME_CLAIM);
           const name = profile.name || username || profile.username;
-          const profileId = profile.sub ?? token.sub ?? profile.id;
+          // sub: prefer userinfo; fall back to id_token only when verified.
+          const profileId =
+            profile.sub ??
+            (idTokenVerified ? token.sub : undefined) ??
+            profile.id;
 
           if (!name) {
             throw AuthenticationError(

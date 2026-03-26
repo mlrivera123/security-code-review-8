@@ -101,7 +101,7 @@ router.post(
     if (env.EMAIL_ENABLED) {
       const deleteConfirmationCode = team.getDeleteConfirmationCode(user);
 
-      if (code !== deleteConfirmationCode) {
+      if (!safeEqual(code, deleteConfirmationCode)) {
         throw ValidationError("The confirmation code was incorrect");
       }
     }
@@ -165,6 +165,9 @@ router.post(
   }
 );
 
+// Keys that must never be merged to prevent prototype pollution.
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 // Recursively merges source properties into target, used for patching
 // nested team preference objects without requiring a full replacement.
 function deepMergeSettings(
@@ -172,6 +175,12 @@ function deepMergeSettings(
   source: Record<string, unknown>
 ): Record<string, unknown> {
   for (const key of Object.keys(source)) {
+    // Reject keys that would write to the prototype chain. A JSON-parsed
+    // body can contain "__proto__" as an own enumerable string key – walking
+    // into it via target[key] poisons Object.prototype process-wide.
+    if (DANGEROUS_KEYS.has(key)) {
+      continue;
+    }
     const srcVal = source[key];
     const tgtVal = target[key];
     if (

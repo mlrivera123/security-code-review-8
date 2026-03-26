@@ -72,6 +72,18 @@ class OIDCPluginEnvironment extends Environment {
   );
 
   /**
+   * The OIDC JWKS endpoint used to verify id_token signatures. Discovered
+   * automatically from OIDC_ISSUER_URL when available; only set manually if
+   * using OIDC_AUTH_URI/TOKEN_URI/USERINFO_URI without discovery.
+   */
+  @IsOptional()
+  @IsUrl({
+    require_tld: false,
+    allow_underscores: true,
+  })
+  public OIDC_JWKS_URI = this.toOptionalString(environment.OIDC_JWKS_URI);
+
+  /**
    * The OIDC profile field to use as the username. The default value is
    * "preferred_username".
    */
